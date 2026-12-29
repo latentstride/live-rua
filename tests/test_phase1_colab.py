@@ -171,13 +171,19 @@ def static_artifacts(colab, tmp_path, *, backend="fallback"):
 def test_manifest_atomic_commit_and_resume(colab, tmp_path):
     config = {"perception_backend": "fallback", "polling_mode": "clean_fixed"}
     record = static_artifacts(colab, tmp_path / "local")
+    payload = bytes(range(256)) * 4097
+    (record / "sample.bin").write_bytes(payload)
     spec = asdict(colab.cfg.Episode("open", "", "task", 0, "static", "none"))
     root = tmp_path / "drive"
     log = colab.manifest.Manifest(root, config)
     assert not log.recover("open", spec)
     assert log.begin("open", spec) == 1
     log.commit("open", record, spec, 5.1, {"device_mib": 43})
-    assert (root / "episodes" / "open" / "rt_trace.jsonl").read_bytes() == (record / "rt_trace.jsonl").read_bytes()
+    archived = root / "episodes" / "open"
+    assert (archived / "rt_trace.jsonl").read_bytes() == (record / "rt_trace.jsonl").read_bytes()
+    assert colab.manifest.load_json(archived / "episode.json")["artifacts"]["sample.bin"] == {
+        "bytes": len(payload), "sha256": hashlib.sha256(payload).hexdigest(),
+    }
     log.data["episodes"]["open"]["state"] = "running"
     log.save()
     resumed = colab.manifest.Manifest(root, config)

@@ -38,6 +38,15 @@ def load_json(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def sha256_file(path: Path) -> str:
+    """Hash large artifacts with bounded memory on Python 3.10+."""
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def validate_episode(directory: Path, spec: dict, config: dict) -> dict:
     for name in ("result.json", "events.jsonl", "server.log", "rt_trace.jsonl"):
         if not (directory / name).is_file():
@@ -98,9 +107,7 @@ def artifact_inventory(directory: Path) -> dict:
             raise ValueError(f"symlink in episode artifacts: {path.name}")
         if not path.is_file() or path.name == "episode.json":
             continue
-        with path.open("rb") as stream:
-            digest = hashlib.file_digest(stream, "sha256").hexdigest()
-        files[path.relative_to(directory).as_posix()] = {"bytes": path.stat().st_size, "sha256": digest}
+        files[path.relative_to(directory).as_posix()] = artifact_inventory_source_entry(path)
     return files
 
 
@@ -192,5 +199,5 @@ class Manifest:
 
 
 def artifact_inventory_source_entry(path: Path) -> dict:
-    with path.open("rb") as stream:
-        return {"bytes": path.stat().st_size, "sha256": hashlib.file_digest(stream, "sha256").hexdigest()}
+    digest = sha256_file(path)
+    return {"bytes": path.stat().st_size, "sha256": digest}

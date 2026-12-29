@@ -17,7 +17,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 import config as cfg
-from manifest import Manifest, identifier, load_json, write_json
+from manifest import Manifest, identifier, load_json, sha256_file, write_json
 from models import SamAccessError, consume_token, prepare_models, select_backend
 from services import Supervisor, log_has_oom, sam_command, vllm_command
 
@@ -84,9 +84,8 @@ def stage_quantized(directory: Path, role: str, qualification: dict, work: Path)
         raise OSError(f"insufficient local disk for quantized {role} ({missing_bytes:,} bytes pending)")
     subprocess.run(["rsync", "-rt", "--partial", f"{directory}/", f"{target}/"], check=True)
     for name, digest in inventory.items():
-        with (target / name).open("rb") as stream:
-            if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
-                raise ValueError(f"{role} quantized file hash mismatch: {name}")
+        if sha256_file(target / name) != digest:
+            raise ValueError(f"{role} quantized file hash mismatch: {name}")
     return target, spec
 
 
