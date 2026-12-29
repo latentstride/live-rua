@@ -7,6 +7,8 @@ import os
 from pathlib import Path
 from typing import Any
 
+from liverua.interruptible import POLLING_MODES
+
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Run LiveRUA closed-loop evaluation on LIBERO-Live")
@@ -49,10 +51,17 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--observer-api-base", default="http://127.0.0.1:7060/v1")
     p.add_argument("--observer-model", default="rtrua_lora_v25")
     p.add_argument("--monitor-interval", type=int, default=10)
+    p.add_argument("--polling-mode", choices=POLLING_MODES, default="upstream_exact")
+    p.add_argument("--observer-target", help="Pre-registered visual target identity for offline scoring")
+    p.add_argument("--eval-target-label", help="Offline label for the bound simulation target")
+    p.add_argument("--perception-backend", choices=("sam3", "fallback", "unspecified"), default="unspecified")
+    p.add_argument("--record-eval", action="store_true", help="Record the offline telemetry in upstream_exact")
+    p.add_argument("--episode-cohort", default="", help="Optional cohort label for offline grouping")
     return p.parse_args()
 
 
 def main() -> None:
+    args = parse_args()
     from rua_harness.benches import session as _bench_session
     from rua_harness.benches.libero.host import LiberoHost
     from rua_harness.benches.libero.session import LiberoSession
@@ -77,6 +86,12 @@ def main() -> None:
             "RT_OBSERVER_SPEC_JSON",
             "RT_MONITOR_INTERVAL",
             "RT_METRICS_PATH",
+            "RT_POLLING_MODE",
+            "RT_TRACE_PATH",
+            "RT_OBSERVER_TARGET",
+            "RT_EVAL_TARGET_LABEL",
+            "RT_PERCEPTION_BACKEND",
+            "RT_EPISODE_COHORT",
             "NO_PROXY",
             "no_proxy",
         ):
@@ -126,8 +141,10 @@ def main() -> None:
                 reason = res.get("preempt_reason", "dynamic_change")
                 speech = res.get("preempt_speech", "")
                 guidance = res.get("preempt_guidance", "")
+                fresh_frame = False
                 try:
                     self._look("agentview")
+                    fresh_frame = True
                 except Exception:
                     pass
                 if "human_redirect" in str(reason).lower():
@@ -156,6 +173,7 @@ def main() -> None:
                         "planned": planned,
                         "speech": speech,
                         "guidance": guidance,
+                        **({"settled_steps": res.get("settled"), "fresh_frame": fresh_frame} if record_eval else {}),
                     }
                 )
                 raise CallFailed("Preempted", msg)
@@ -165,7 +183,12 @@ def main() -> None:
         server_module = "liverua.benches.libero.server"
         host_class = InterruptibleLiberoHost
 
-    args = parse_args()
+        def result_fields(self, verdict):
+            fields = super().result_fields(verdict)
+            if args.polling_mode == "clean_fixed":
+                return {**fields, "polling_mode": args.polling_mode}
+            return fields
+
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -193,6 +216,13 @@ def main() -> None:
     os.environ["RT_OBSERVER_SPEC_JSON"] = json.dumps(obs_spec)
     os.environ["RT_MONITOR_INTERVAL"] = str(args.monitor_interval)
     os.environ["RT_METRICS_PATH"] = str(metrics_path)
+    record_eval = args.record_eval or args.polling_mode == "clean_fixed"
+    os.environ["RT_POLLING_MODE"] = args.polling_mode
+    os.environ["RT_TRACE_PATH"] = ""
+    os.environ["RT_OBSERVER_TARGET"] = args.observer_target or ""
+    os.environ["RT_EVAL_TARGET_LABEL"] = args.eval_target_label or ""
+    os.environ["RT_PERCEPTION_BACKEND"] = args.perception_backend
+    os.environ["RT_EPISODE_COHORT"] = args.episode_cohort
     os.environ.setdefault("OPENAI_API_KEY", "local-eval")
 
     cfg = {
@@ -213,7 +243,13 @@ def main() -> None:
     session = InterruptibleLiberoSession(
         info, python=args.python, egl_device=str(args.egl), profile=args.profile
     )
-    Episode(session, Settings.from_config(cfg), out_dir).run()
+    episode = Episode(session, Settings.from_config(cfg), out_dir)
+    if record_eval:
+        record_dir = episode.rec.dir.resolve()
+        metrics_path = record_dir / metrics_path.name
+        os.environ["RT_METRICS_PATH"] = str(metrics_path)
+        os.environ["RT_TRACE_PATH"] = str(record_dir / "rt_trace.jsonl")
+    episode.run()
     print("DONE. RT metrics:", metrics_path)
 
 

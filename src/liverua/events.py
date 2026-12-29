@@ -182,6 +182,14 @@ class DynamicEventManager:
             return None
         return self.env.sim.data.qpos[self._qpos_adr : self._qpos_adr + 3].copy()
 
+    @property
+    def target_name(self) -> str | None:
+        return self._obj_name
+
+    @property
+    def moving_active(self) -> bool:
+        return self._moving_active
+
     def target_displacement_since_last(self) -> float:
         cur = self.target_world_pos()
         if cur is None or self._last_obj_pos is None:

@@ -57,3 +57,51 @@ def test_preemption_reports_path_progress_without_settling(
     assert f"{sent}/{planned} steps ({percent}%)" in message
     event = host.log.call_args.args[0]
     assert (event["kind"], event["sent"], event["planned"]) == ("preempted", sent, planned)
+
+
+@pytest.mark.parametrize(("extra", "polling", "recorded"), [
+    ([], "upstream_exact", False),
+    (["--record-eval"], "upstream_exact", True),
+    (["--polling-mode", "clean_fixed"], "clean_fixed", True),
+])
+def test_polling_mode_and_trace_paths_reach_the_harness(tmp_path, monkeypatch, extra, polling, recorded):
+    env = {}
+    bench = SimpleNamespace(check_module=lambda name: name, server_env=lambda *_: {"PYTHONPATH": "harness"})
+
+    class Session:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def result_fields(self, verdict):
+            return {"task": "task"}
+
+    class Episode:
+        def __init__(self, session, settings, out):
+            self.session = session
+            self.rec = SimpleNamespace(dir=out / "pinned-harness-record")
+
+        def run(self):
+            child = bench.server_env(None, "0")
+            assert child["RT_POLLING_MODE"] == polling
+            assert bool(child["RT_TRACE_PATH"]) is recorded
+            if recorded:
+                assert child["RT_TRACE_PATH"] == str(self.rec.dir / "rt_trace.jsonl")
+                assert child["RT_METRICS_PATH"].startswith(str(self.rec.dir / "libero"))
+            else:
+                assert child["RT_METRICS_PATH"].startswith(str(tmp_path / "libero"))
+            expected = {"task": "task", "polling_mode": polling} if polling == "clean_fixed" else {"task": "task"}
+            assert self.session.result_fields({}) == expected
+
+    modules = {
+        "rua_harness.benches": SimpleNamespace(session=bench),
+        "rua_harness.benches.libero.host": SimpleNamespace(LiberoHost=object),
+        "rua_harness.benches.libero.session": SimpleNamespace(LiberoSession=Session),
+        "rua_harness.kernel.host": SimpleNamespace(CallFailed=RuntimeError),
+        "rua_harness.runtime.episode": SimpleNamespace(Episode=Episode, Settings=Mock()),
+    }
+    for name, module in modules.items():
+        monkeypatch.setitem(sys.modules, name, module)
+    monkeypatch.setattr(runner.os, "environ", env)
+    monkeypatch.setattr(sys, "argv", ["liverua-libero", "--python", sys.executable, "--out", str(tmp_path),
+                                     "--api-base", "unused", "--model", "offline", *extra])
+    runner.main()

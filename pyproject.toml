@@ -56,6 +56,7 @@ video = [
 [project.scripts]
 liverua-libero = "liverua.benches.libero.runner:main"
 liverua-collect = "liverua.benches.libero.collector:main"
+liverua-score = "liverua.eval.scorer:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

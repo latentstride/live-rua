@@ -9,6 +9,8 @@ Wraps an Arm controller's 20 Hz ``follow()`` loop to:
 """
 from __future__ import annotations
 
+import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -16,6 +18,9 @@ import numpy as np
 
 from liverua.events import DynamicEventManager
 from liverua.observer import LiveObserver, ObserverDecision
+
+POLLING_MODES = ("upstream_exact", "clean_fixed")
+ORACLE_MODES = ("oracle", "oracle_sem")
 
 
 @dataclass
@@ -67,15 +72,25 @@ def install_interruptible_arm(
     observer: LiveObserver,
     monitor_interval: int = 10,
     metrics: InterruptMetrics | None = None,
+    *,
+    polling_mode: str = "upstream_exact",
+    record: Callable[[dict[str, Any]], None] | None = None,
+    observer_target: str | None = None,
 ) -> InterruptMetrics:
     """Wrap ``arm.follow`` in-place with continuous perception and safe soft preemption."""
+    if polling_mode not in POLLING_MODES or monitor_interval < 1:
+        raise ValueError("expected a valid polling mode and a positive monitor interval")
     if metrics is None:
         metrics = InterruptMetrics(mode=observer.mode, event_mode=event_mgr.spec.mode)
 
     orig_follow = arm.follow
     unhandled_actionable_step: list[int] = []
+    oracle = observer.mode in ORACLE_MODES
+    clean_observer = polling_mode == "clean_fixed" and not oracle
+    primitive_id = 0
 
     def interruptible_follow(path, start, guard=True, strain=True):
+        nonlocal primitive_id
         if observer.mode == "none" and event_mgr.spec.mode == "static":
             return orig_follow(path, start, guard=guard, strain=strain)
 
@@ -89,6 +104,9 @@ def install_interruptible_arm(
         preempted, preempt_dec = False, None
 
         planned = len(path)
+        primitive_id += 1
+        moving = record is not None and event_mgr.spec.mode == "moving_target"
+        motion_origin = event_mgr.target_world_pos() if moving else None
         for i, pose in enumerate(path):
             if not alive:
                 break
@@ -106,6 +124,16 @@ def install_interruptible_arm(
             for ev in fired:
                 if ev.actionable:
                     unhandled_actionable_step.append(ev.sim_step)
+                if record is not None:
+                    record({"kind": "ground_truth", "sim_step": ev.sim_step, "primitive_id": primitive_id,
+                            "monotonic_s": ev.wall_time, "event_type": ev.event_type,
+                            "actionable": ev.actionable, "payload": ev.payload})
+            if moving and motion_origin is not None:
+                position = event_mgr.target_world_pos()
+                record({"kind": "moving_sample", "sim_step": arm.sim.steps, "primitive_id": primitive_id,
+                        "monotonic_s": time.monotonic(), "target": event_mgr.target_name,
+                        "displacement_m": float(np.linalg.norm(position[:2] - motion_origin[:2])),
+                        "active": event_mgr.moving_active and arm.sim.steps >= event_mgr.spec.start_step})
 
             if strain and arm.straining():
                 jammed = True
@@ -123,7 +151,9 @@ def install_interruptible_arm(
                 blocked = True
                 break
 
-            if observer.mode != "none" and (steps % monitor_interval == 0 or len(fired) > 0) and steps < planned:
+            due = (arm.sim.steps % monitor_interval == 0 if clean_observer
+                   else steps % monitor_interval == 0 or bool(fired))
+            if observer.mode != "none" and due and steps < planned:
                 obs_pack = arm.sim.observe(["agentview"], robot_mask=False)
                 rgb = obs_pack["images"]["agentview"]
                 tcp = arm.sim.tcp()
@@ -138,9 +168,11 @@ def install_interruptible_arm(
                     "holding": bool(arm.grip_goal > 0.0 and arm.sim.finger_width() > 0.004),
                 }
                 utts = event_mgr.pop_utterances()
+                if clean_observer:
+                    utts = [{"text": u["text"]} for u in utts]
 
                 oracle_sig = None
-                if observer.mode == "oracle":
+                if oracle:
                     act_utt = [u for u in utts if u.get("actionable")]
                     if act_utt:
                         oracle_sig = {
@@ -157,6 +189,7 @@ def install_interruptible_arm(
                             "guidance": f"Target {obj_lbl} shifted by ~{disp * 100:.0f} cm; re-perceive workspace and replan grasp.",
                         }
 
+                sampled_at = time.monotonic() if record is not None else None
                 dec: ObserverDecision = observer.observe(
                     rgb_frame=rgb,
                     sim_time_s=arm.sim.steps * A.DT,
@@ -164,6 +197,13 @@ def install_interruptible_arm(
                     utterances=utts,
                     oracle_signal=oracle_sig,
                 )
+                if record is not None:
+                    decision_time = time.monotonic()
+                    decision_target = (event_mgr.target_name if oracle and dec.reason == "object_moved"
+                                       else observer_target)
+                    record({"kind": "monitor_tick", "sim_step": arm.sim.steps, "primitive_id": primitive_id,
+                            "sample_monotonic_s": sampled_at, "monotonic_s": decision_time,
+                            "action": dec.action, "reason": dec.reason, "target": decision_target})
                 metrics.total_monitor_calls += 1
                 metrics.observer_latencies_ms.append(dec.latency_ms)
                 metrics.preempt_log.append(
@@ -182,6 +222,9 @@ def install_interruptible_arm(
                 if dec.action == "SPEAK":
                     metrics.speaks_without_preempt += 1
                 elif dec.action == "PREEMPT":
+                    if record is not None:
+                        record({"kind": "preempt", "sim_step": arm.sim.steps, "primitive_id": primitive_id,
+                                "monotonic_s": time.monotonic(), "reason": dec.reason, "target": decision_target})
                     preempted = True
                     preempt_dec = dec
                     metrics.num_preempts += 1
@@ -195,7 +238,7 @@ def install_interruptible_arm(
                         metrics.false_preempts += 1
 
                     event_mgr.mark_observed()
-                    observer.apply_preempt_update(dec, event_mode=event_mgr.spec.mode)
+                    observer.apply_preempt_update(dec, event_mode="" if clean_observer else event_mgr.spec.mode)
                     metrics.preempt_log.append(
                         {
                             "sim_step": arm.sim.steps,
