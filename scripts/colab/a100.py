@@ -18,7 +18,14 @@ import config as cfg
 from a100_budget import StageClock
 from a100_plan import VARIANTS, expand
 from manifest import Manifest, load_json, write_json
-from models import consume_token, prepare_models, sam_access, select_backend
+from models import (
+    MERGED_MONITOR,
+    consume_token,
+    prepare_models,
+    sam_access,
+    select_backend,
+    stage_merged_monitor,
+)
 from phase1 import execute_episode, probe, runtime_env, start_service, stopped, sync_session
 from services import Supervisor, log_has_oom, sam_command, vllm_command
 
@@ -26,6 +33,10 @@ from liverua.eval.scorer import markdown, paired_comparison, score_episode, scor
 
 SOURCE = Path(__file__).resolve().parents[2]
 CUDA_FAILURE = re.compile(r"illegal memory access|device-side assert|cuda error|timed out|TimeoutError|ReadTimeout", re.I)
+
+
+def perception_device(gpu: cfg.GPU) -> str:
+    return "cpu" if gpu.preset == "l4_24g" else "cuda"
 
 
 def gate1_checks(scores: list[dict]) -> dict:
@@ -98,12 +109,15 @@ def run(args) -> bool:
     logs = args.work / "logs" / args.root.name / session
     token = consume_token()
     backend = choose_backend(args.root, token)
+    device = perception_device(gpu)
+    merged_monitor = args.work / "models" / MERGED_MONITOR if gpu.preset == "a100_80g" else None
     models = [cfg.PLANNER, cfg.MONITOR, cfg.LORA, *([cfg.SAM] if backend == "sam3" else [cfg.GDINO, cfg.SAM2])]
     metadata = {
         "source_id": args.source_id, "a100_plan": plan, "polling_mode": "clean_fixed",
-        "perception_backend": backend, "gpu_preset": gpu.preset,
+        "perception_backend": backend, "perception_device": device, "gpu_preset": gpu.preset,
         "planner_precision": "bf16" if gpu.preset == "a100_80g" else "fp8_weights_bf16_kv",
-        "monitor_precision": "bf16_lora", "planner_context": 16384, "monitor_context": 8192,
+        "monitor_precision": "bf16_merged_lora" if merged_monitor else "bf16_lora",
+        "planner_context": 16384, "monitor_context": 8192,
         "pins": {"fast_rua": cfg.FASTRUA, "libero_pro": cfg.LIBERO_PRO, "libero": cfg.LIBERO,
                  "libero_assets": cfg.LIBERO_ASSETS, "sam3_source": cfg.SAM_SOURCE, "vllm": cfg.VLLM,
                  "hf": {model.repo: model.revision for model in models}},
@@ -148,10 +162,13 @@ def run(args) -> bool:
     try:
         with sv:
             inventory = prepare_models(args.drive, args.work, backend,
-                                       planner_native=True, monitor_native=True, token=token)
+                                       planner_native=True, monitor_native=merged_monitor is None, token=token)
+            if merged_monitor is not None:
+                inventory[MERGED_MONITOR] = stage_merged_monitor(args.drive, args.work)
             del token
             write_json(session_drive / "snapshots.json", inventory)
-            start_service(sv, "perception", sam_command(args.work, SOURCE, backend), cfg.SAM_URL + "/health", backend)
+            start_service(sv, "perception", sam_command(args.work, SOURCE, backend, device=device),
+                          cfg.SAM_URL + "/health", backend)
             probe(sv, "probe-perception", [sv.env["LIBERO_BENCH_PY"], str(SOURCE / "scripts/colab/preflight.py"),
                                           str(preflight), backend], 90)
             shutil.copy2(preflight / "perception.json", session_drive / "preflight/perception.json")
@@ -159,8 +176,10 @@ def run(args) -> bool:
                                         "--paired", str(args.plan), str(session_drive / "bindings.json")], 90)
             for role, url, model in (("planner", cfg.PLANNER_URL, cfg.PLANNER_ID),
                                      ("monitor", cfg.MONITOR_URL, cfg.ADAPTER_ID)):
-                start_service(sv, role, vllm_command(args.work, role, gpu, None, a100_paired=True), url + "/models", model)
-            probe(sv, "probe-joint", [policy, canary, "joint", str(preflight)], 150)
+                checkpoint = merged_monitor if role == "monitor" else None
+                start_service(sv, role, vllm_command(args.work, role, gpu, checkpoint, a100_paired=True),
+                              url + "/models", model)
+            probe(sv, "probe-joint", [policy, canary, "joint", str(preflight)], 180)
             check_logs(logs)
             for block in ([ep] for ep in smoke) if gate == 1 else blocks:
                 todo = [ep for ep in block if ep.id in pending]

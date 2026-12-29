@@ -31,7 +31,7 @@ def planner_probe(frames: list[Path], joint: Barrier | None) -> dict:
         "model": PLANNER_ID, "max_tokens": 128, "temperature": 0.0,
         "messages": [{"role": "user", "content": content}], "tools": TOOLS, "tool_choice": "auto",
         "chat_template_kwargs": {"enable_thinking": False},
-    }, timeout=90)
+    }, timeout=120)
     message = answer["choices"][0]["message"]
     calls = message.get("tool_calls") or []
     assert len(calls) == 1 and calls[0]["function"]["name"] == "python", "planner did not return one python tool call"

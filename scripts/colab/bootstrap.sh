@@ -53,16 +53,18 @@ done
 "$POLICY" -m pip install -r "$FASTRUA/harness/requirements.txt" -e "$LIVE" huggingface_hub==0.36.2
 BASE_PY="$(uv python find --managed-python 3.11)" bash "$FASTRUA/harness/scripts/setup/setup_libero.sh"
 source "$FASTRUA/harness/.bench-data/libero-pro/env.sh"
-"$LIBERO_BENCH_PY" -m pip install -e "$LIVE"
+"$LIBERO_BENCH_PY" -m pip install -e "$LIVE" 'httpx==0.28.1' 'Pillow>=10'
 "$POLICY" -m liverua.benches.libero.runner --help
 "$LIBERO_BENCH_PY" "$LIVE/scripts/colab/preflight.py" "$W/preflight"
+"$POLICY" -c 'import cv2, httpx; from rua_harness.runtime.episode import TOOLS; from rua_harness.vision.sam3_client import Sam3Client; import liverua.benches.libero.runner, liverua.tracking, liverua.eval.scorer'
+"$LIBERO_BENCH_PY" -c 'import cv2, httpx, mujoco, robosuite, torch; from PIL import Image; from rua_harness.vision.sam3_client import Sam3Client; from rua_harness.vision.rgbd import DepthScene, DepthView; import liverua.benches.libero.server, liverua.tracking, liverua.eval.scorer'
 
 serve_packages=('vllm==0.18.1' 'transformers==4.57.6')
 if [[ "$gpu" == *L4* ]]; then
   serve_packages+=('accelerate==1.12.0' 'peft==0.18.1' 'bitsandbytes==0.49.2')
 fi
 "$SERVE" -m pip install "${serve_packages[@]}" --extra-index-url https://download.pytorch.org/whl/cu129
-"$SERVE" -c 'import torch, vllm; assert vllm.__version__ == "0.18.1"; assert torch.__version__.split("+")[0] == "2.10.0"; assert torch.version.cuda == "12.9"; print(torch.cuda.get_device_capability())'
+"$SERVE" -c 'import torch, vllm; from vllm.entrypoints.openai.api_server import run_server; from transformers import AutoModelForImageTextToText, AutoProcessor; from safetensors.torch import load_file; assert vllm.__version__ == "0.18.1"; assert torch.__version__.split("+")[0] == "2.10.0"; assert torch.version.cuda == "12.9"; print(torch.cuda.get_device_capability())'
 if [[ "$gpu" == *L4* ]]; then
   "$SERVE" -c 'import accelerate; from peft import PeftModel; from bitsandbytes.nn import Linear4bit; from transformers import AutoModelForImageTextToText'
 fi
@@ -82,7 +84,7 @@ case "$BACKEND" in
     ;;
   open_vocab_gdino_sam2)
     "$SAM" -m pip install 'transformers==4.57.6' 'numpy==1.26.4' 'Pillow>=10'
-    "$SAM" -c 'from transformers import AutoProcessor, GroundingDinoForObjectDetection, Sam2Model, Sam2Processor'
+    PYTHONPATH="$LIVE/scripts/colab:$PYTHONPATH" "$SAM" -c 'from PIL import Image; from safetensors.torch import load_file; from torchvision.ops import nms; from transformers import AutoProcessor, GroundingDinoForObjectDetection, Sam2Model, Sam2Processor; from open_vocab import Models'
     "$SAM" "$LIVE/scripts/colab/open_vocab.py" --help
     ;;
 esac

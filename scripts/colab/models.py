@@ -5,9 +5,12 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from config import GDINO, LORA, MONITOR, PLANNER, SAM, SAM2, Model
+from manifest import load_json
+
+MERGED_MONITOR = "JoyAI-VL-8B-LiveRUA-Merged"
 
 
 class SamAccessError(RuntimeError):
@@ -68,8 +71,9 @@ def stage_snapshot(model: Model, drive: Path, local: Path, token: str | bool) ->
         missing = sum(size for name, size in files.items() if not _sized(root / name, size))
         if missing and shutil.disk_usage(root).free < missing + 512 * 1024 ** 2:
             raise OSError(f"insufficient free space at {root} for {model.repo} ({missing:,} bytes pending)")
-    snapshot_download(model.repo, revision=model.revision, token=token, local_dir=cache,
-                      allow_patterns=list(model.files) or None, max_workers=4)
+    if not all(_sized(cache / name, size) for name, size in files.items()):
+        snapshot_download(model.repo, revision=model.revision, token=token, local_dir=cache,
+                          allow_patterns=list(model.files) or None, max_workers=4)
     for name, size in files.items():
         if not _sized(cache / name, size):
             raise ValueError(f"Drive snapshot size mismatch: {model.repo}/{name}")
@@ -78,6 +82,30 @@ def stage_snapshot(model: Model, drive: Path, local: Path, token: str | bool) ->
         if not _sized(target / name, size):
             raise ValueError(f"local snapshot size mismatch: {model.repo}/{name}")
     return {"repo": model.repo, "revision": model.revision, "files": files, "bytes": sum(files.values())}
+
+
+def stage_merged_monitor(drive: Path, work: Path) -> dict:
+    cache = drive / "checkpoints/hf/merged" / MERGED_MONITOR
+    receipt = load_json(cache / "liverua-merge-cache.json")
+    identity = {"base_repo": MONITOR.repo, "base_revision": MONITOR.revision, "lora_repo": LORA.repo,
+                "lora_revision": LORA.revision, "dtype": "bfloat16"}
+    files = receipt["files"]
+    if (receipt["identity"] != identity or not isinstance(files, dict) or "config.json" not in files
+            or not any(name.endswith(".safetensors") for name in files)):
+        raise ValueError("Merged Monitor cache does not match the pinned BF16 base and adapter")
+    for name, size in files.items():
+        relative = PurePosixPath(name)
+        if relative.is_absolute() or ".." in relative.parts or type(size) is not int or size <= 0:
+            raise ValueError("Invalid file entry in merged Monitor cache")
+        if not _sized(cache / name, size):
+            raise ValueError(f"Drive merged Monitor cache is incomplete: {name}")
+    target = work / "models" / MERGED_MONITOR
+    if not all(_sized(target / name, size) for name, size in files.items()):
+        target.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["rsync", "-rt", "--partial", f"{cache}/", f"{target}/"], check=True)
+    if not all(_sized(target / name, size) for name, size in files.items()):
+        raise ValueError("Local merged Monitor cache failed inventory validation")
+    return {"identity": identity, "files": files, "bytes": sum(files.values())}
 
 
 def prepare_models(drive: Path, work: Path, backend: str, *, planner_native: bool, monitor_native: bool,

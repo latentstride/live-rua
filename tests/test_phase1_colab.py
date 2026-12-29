@@ -92,6 +92,12 @@ esac
            "LIVERUA_PERCEPTION_BACKEND": backend, "COMMAND_LOG": str(log), "GPU_NAME": gpu}
     subprocess.run(["bash", script], env=env, check=True, capture_output=True, text=True)
     calls = log.read_text()
+    assert "envs/libero/bin/python -m pip install" in calls
+    assert any("envs/libero/bin/python -m pip install" in line and "httpx==0.28.1" in line
+               for line in calls.splitlines())
+    assert any("envs/libero/bin/python -c" in line and "import cv2, httpx" in line
+               and "rua_harness.vision.sam3_client" in line and "liverua.benches.libero.server" in line
+               for line in calls.splitlines())
     for package in ("pycocotools==2.0.11", "build_sam3_image_model", "sam3 @ git+"):
         assert (package in calls) == native
     for symbol in ("GroundingDinoForObjectDetection", "Sam2Processor", "open_vocab.py --help"):

@@ -101,12 +101,13 @@ def test_leases_charge_setup_and_reserve_abandoned_session(colab, matrix, tmp_pa
     first = budget.acquire(1, 970.)
     clock[0] += 270
     budget.close(first, "paused")
-    assert budget.remaining_cu(1) == 5.
-    assert budget.remaining_cu(2) == 28.
+    assert limits["gate1_cu"] == 10 and limits["total_cu"] == 32
+    assert budget.remaining_cu(1) == 9.
+    assert budget.remaining_cu(2) == 21.
     budget.acquire(1, clock[0])
     restarted = colab.budget.Budget(path, limits, 15.)
     assert restarted.remaining_cu(1) == 0.
-    assert restarted.remaining_cu(2) == 28.
+    assert restarted.remaining_cu(2) == 21.
 
 
 def test_selection_and_a100_commands(colab, monkeypatch, tmp_path):
@@ -129,6 +130,15 @@ def test_selection_and_a100_commands(colab, monkeypatch, tmp_path):
         assert "--quantization" not in monitor
         assert "--cpu-offload-gb" not in planner + monitor
         assert ("--quantization" in planner) == (profile == "a100_40g")
+        assert planner[planner.index("--max-num-batched-tokens") + 1] == ("4096" if profile == "a100_80g" else "2048")
+        device = colab.a100.perception_device(gpu)
+        perception = colab.services.sam_command(tmp_path, ROOT, "open_vocab_gdino_sam2", device=device)
+        assert perception[-2:] == ["--device", "cuda"]
+    l4 = colab.cfg.detect_gpu("NVIDIA L4, 23034, driver, GPU-example", "l4_24g")
+    assert colab.a100.perception_device(l4) == "cpu"
+    merged = colab.services.vllm_command(tmp_path, "monitor", gpu, tmp_path / colab.models.MERGED_MONITOR,
+                                       a100_paired=True)
+    assert "--enable-lora" not in merged and colab.cfg.ADAPTER_ID in merged
 
 
 class FakeModels:

@@ -52,7 +52,7 @@ def expand(plan: dict) -> tuple[list[PairedEpisode], list[list[PairedEpisode]]]:
     g1, g2, total = (budget[key] for key in ("gate1_cu", "gate2_cu", "total_cu"))
     if not all(type(value) in (int, float) and math.isfinite(value) and value > 0 for value in budget.values()):
         raise ValueError("expected finite positive CU settings")
-    if g1 > 6 or g2 > 28 or total > 35 or g1 + g2 + budget["release_reserve_cu"] > min(total, budget["balance_cu"]):
+    if g1 > 10 or g2 > 28 or total > 32 or g1 + g2 + budget["release_reserve_cu"] > min(total, budget["balance_cu"]):
         raise ValueError("A100 budget exceeds a CU ceiling")
     gate1, gate2, bindings = (plan[key] for key in ("gate1", "gate2", "task_bindings"))
     cases = []

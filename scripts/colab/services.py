@@ -173,13 +173,13 @@ def signal_groups(processes: list[subprocess.Popen], sig: int) -> None:
             continue
 
 
-def sam_command(work: Path, source: Path, backend: str) -> list[str]:
+def sam_command(work: Path, source: Path, backend: str, *, device: str = "cuda") -> list[str]:
     if backend in ("fallback", "cpu_fallback"):
         return [str(work / "envs/policy/bin/python"), str(source / "scripts/colab/fallback.py"),
                 "--port", "18300", "--cache-images", "16", "--backend", backend]
     if backend == "open_vocab_gdino_sam2":
         return [str(work / "envs/sam/bin/python"), str(source / "scripts/colab/open_vocab.py"),
-                "--port", "18300", "--cache-images", "16", "--models", str(work / "models")]
+                "--port", "18300", "--cache-images", "16", "--models", str(work / "models"), "--device", device]
     return [str(work / "envs/sam/bin/python"), str(work / "Fast-RUA/harness/services/sam3_server.py"),
             "--port", "18300", "--cache-images", "16", "--checkpoint", str(work / "models" / SAM.name / "sam3.pt")]
 
@@ -204,6 +204,8 @@ def vllm_command(work: Path, role: str, gpu: GPU, quantized: Path | None, *, a10
         command[command.index("--gpu-memory-utilization") + 1] = utilization
         cache_mib = (2304 if gpu.preset == "a100_40g" else 2560) if role == "planner" else 1280
         command[command.index("--kv-cache-memory-bytes") + 1] = str(cache_mib * 1024**2)
+        if role == "planner" and gpu.preset == "a100_80g":
+            command[command.index("--max-num-batched-tokens") + 1] = "4096"
     if role == "planner":
         command += ["--port", "18080", "--served-model-name", PLANNER_ID, "--max-model-len", "16384",
                     "--enable-auto-tool-choice", "--tool-call-parser", "qwen3_xml"]

@@ -61,8 +61,8 @@ def run_gates(source, source_id, drive, work, root, plan, budget, balance, start
     if status(1) in ("quality_failed", "infrastructure_failed"):
         raise RuntimeError("Inspect the recorded Gate 1 failure before starting a new run")
     required = budget.remaining_cu(1) + budget.remaining_cu(2) + budget.limits["release_reserve_cu"]
-    if not math.isfinite(balance) or required > balance:
-        raise ValueError("displayed CU balance cannot cover the remaining authorized budget")
+    if not math.isfinite(balance) or required > balance - 30:
+        raise ValueError("displayed CU balance must cover the remaining budget and the 30 CU floor")
     if (root / "manifest.json").exists():
         previous = load_json(root / "manifest.json")["config"]
         if previous["source_id"] != source_id:

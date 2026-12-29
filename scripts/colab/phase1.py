@@ -320,7 +320,9 @@ def supervise_run(args, work, gpu, env, logs, session_drive, deadline, manifest,
         with sv:
             sv.check()
             if pending:
-                start_service(sv, "perception", sam_command(work, SOURCE, backend), cfg.SAM_URL + "/health", backend)
+                device = "cpu" if gpu.preset == "l4_24g" else "cuda"
+                start_service(sv, "perception", sam_command(work, SOURCE, backend, device=device),
+                              cfg.SAM_URL + "/health", backend)
                 probe(sv, "probe-perception", [env["LIBERO_BENCH_PY"], str(SOURCE / "scripts/colab/preflight.py"),
                                               str(preflight), backend], 180)
                 shutil.copy2(preflight / "perception.json", session_drive / "preflight/perception.json")
