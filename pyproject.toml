@@ -57,6 +57,10 @@ video = [
 liverua-libero = "liverua.benches.libero.runner:main"
 liverua-collect = "liverua.benches.libero.collector:main"
 liverua-score = "liverua.eval.scorer:main"
+liverua-report = "liverua.eval.report:main"
+liverua-plots = "liverua.eval.plots:main"
+liverua-demo-gif = "liverua.eval.gif_render:main"
+liverua-phase4 = "liverua.eval.pipeline:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

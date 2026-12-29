@@ -18,6 +18,8 @@ import os
 import signal
 import sys
 import time
+from collections import deque
+from math import ceil
 from pathlib import Path
 from typing import Any, TextIO
 
@@ -32,7 +34,7 @@ from rua_harness.benches.armserver import main as serve_main  # noqa: F401
 from rua_harness.benches.libero.server import Server as BaseLiberoServer
 
 from liverua.benches.libero.fast_vision import Approach, FastExecution, FastVision
-from liverua.benches.libero.tracking_input import AgentViewInput, robot_telemetry
+from liverua.benches.libero.tracking_input import AgentViewInput, agentview_calibration, robot_telemetry
 from liverua.events import DynamicEventManager, DynamicEventSpec
 from liverua.interruptible import POLLING_MODES, InterruptMetrics, install_interruptible_arm
 from liverua.observer import TRACKER_MODES, TRACKER_RATES, LiveObserver, TrackingMonitor
@@ -60,6 +62,9 @@ class InterruptibleLiberoServer(BaseLiberoServer):
         self.fast: FastExecution | None = None
         self.sam = None
         self.demo_rgb: Path | None = None
+        self._recorded_sim_step = None
+        self.moving_primitive: int | None = None
+        self.preclose_samples: deque[dict] = deque(maxlen=ceil(0.1 / DT))
 
     def open(
         self,
@@ -98,6 +103,8 @@ class InterruptibleLiberoServer(BaseLiberoServer):
         obs_dict.setdefault("task_text", str(out.get("facts", {}).get("instruction", "")))
         self.observer = LiveObserver(**obs_dict)
         self.event_mgr = DynamicEventManager(self.sim, spec)
+        self.moving_primitive = None
+        self.preclose_samples.clear()
         self.polling_mode = os.environ.get("RT_POLLING_MODE", "upstream_exact")
         trace_path = os.environ.get("RT_TRACE_PATH")
         observer_target = os.environ.get("RT_OBSERVER_TARGET") or None
@@ -153,12 +160,17 @@ class InterruptibleLiberoServer(BaseLiberoServer):
             self.demo_rgb = Path(demo_dir)
             self.demo_rgb.mkdir()
             self._save_demo_frame()
+        moving_eval = self.trace is not None and spec.mode == "moving_target"
+        if self.demo_rgb is not None or moving_eval:
             step = self.sim.step
+            self._recorded_sim_step = step
 
             def recorded_step(action):
                 before = self.sim.steps
+                if moving_eval:
+                    self._sample_preclose(before)
                 alive = step(action)
-                if self.sim.steps != before and self.sim.steps % 4 == 0:
+                if self.demo_rgb is not None and self.sim.steps != before and self.sim.steps % 4 == 0:
                     self._save_demo_frame()
                 return alive
 
@@ -177,9 +189,23 @@ class InterruptibleLiberoServer(BaseLiberoServer):
         )
         return out
 
+    def _sample_preclose(self, step: int) -> None:
+        if (not self.event_mgr.moving_active or step < self.event_mgr.spec.start_step
+                or (self.preclose_samples and self.preclose_samples[-1]["sim_step"] == step)):
+            return
+        truth = self.event_mgr.target_world_pos()
+        if truth is not None:
+            self.preclose_samples.append({"sim_step": int(step), "tcp_xyz": self.sim.tcp()[:3, 3].tolist(),
+                                          "reference_xyz": (self.sim.to_start @ np.r_[truth, 1.])[:3].tolist()})
+
     def _save_demo_frame(self) -> None:
-        rgb = self.sim.observe(["agentview"], robot_mask=False)["images"]["agentview"]
-        Image.fromarray(rgb).save(self.demo_rgb / f"{self.sim.steps:04d}.png")
+        pack = self.sim.observe(["agentview"], robot_mask=False)
+        Image.fromarray(pack["images"]["agentview"]).save(self.demo_rgb / f"{self.sim.steps:04d}.png")
+        if self.trace is not None and (camera := pack.get("cameras", {}).get("agentview")):
+            cal = agentview_calibration(camera)
+            self._record({"kind": "demo_camera", "sim_step": int(self.sim.steps),
+                          "monotonic_s": time.monotonic(), "intrinsics": [cal.fx, cal.fy, cal.cx, cal.cy],
+                          "world_from_camera": cal.world_from_camera.tolist()})
 
     def _locate_target(self, rgb, target: str) -> TargetROI | None:
         from rua_harness.vision.sam3_client import Sam3Error
@@ -283,18 +309,24 @@ class InterruptibleLiberoServer(BaseLiberoServer):
             robot.follow = follow
 
     def op_gripper(self, opening) -> dict:
-        closing = self.fast is not None and float(opening) <= 0.05 and self.robot.level() < 0.9
+        moving_eval = self.trace is not None and self.event_mgr.spec.mode == "moving_target"
+        closing = (self.fast is not None or moving_eval) and float(opening) <= 0.05 and self.robot.level() < 0.9
         start_step = int(self.sim.steps)
+        preclose = list(self.preclose_samples) if closing and moving_eval else None
         reply = super().op_gripper(opening)
-        if closing and self.trace is not None and self.fast.gate.reason(self.fast.command_epoch) is None:
+        if (closing and self.trace is not None
+                and (self.fast is None or self.fast.gate.reason(self.fast.command_epoch) is None)):
             robot = robot_telemetry(self.robot, A.FINGERS_STILL)
             close_s = (int(self.sim.steps) - start_step) * DT
-            if close_s > 0 and not robot.gripper_transition:
+            if self.fast is not None and close_s > 0 and not robot.gripper_transition:
                 self.fast.close_s = close_s
             self._record({"kind": "grasp", "sim_step": int(self.sim.steps), "close_step": start_step,
-                          "monotonic_s": time.monotonic(), "primitive_id": self.fast.primitive_id,
+                          "monotonic_s": time.monotonic(), "primitive_id": (self.fast.primitive_id if self.fast is not None
+                                                                           else self.moving_primitive),
                           "holding": robot.holding and not robot.gripper_transition, "close_s": close_s,
-                          "tcp_xyz": robot.tcp_xyz, "epoch": self.fast.command_epoch})
+                          "tcp_xyz": robot.tcp_xyz,
+                          **({"preclose_samples": preclose} if preclose is not None else {}),
+                          **({"epoch": self.fast.command_epoch} if self.fast is not None else {})})
         return reply
 
     def op_home(self) -> dict:
@@ -317,10 +349,10 @@ class InterruptibleLiberoServer(BaseLiberoServer):
             self.robot.follow = follow
 
     def _record(self, payload: dict[str, Any]) -> None:
-        if self.fast is not None and payload["kind"] == "moving_sample":
-            # Evaluation-only stream. The command path only sees sensor packets.
-            truth = self.event_mgr.target_world_pos()
-            if truth is not None:
+        if payload["kind"] == "moving_sample":
+            self.moving_primitive = payload["primitive_id"]
+            # Legacy Phase 3 metric streams still use the injection samples.
+            if self.fast is not None and (truth := self.event_mgr.target_world_pos()) is not None:
                 payload = {**payload, "reference_xyz": (self.sim.to_start @ np.r_[truth, 1.])[:3].tolist()}
         self.trace.write(json.dumps(payload, allow_nan=False) + "\n")
 
@@ -357,6 +389,10 @@ class InterruptibleLiberoServer(BaseLiberoServer):
         except Exception as exc:
             print(f"[liverua.libero.server] warning dumping metrics: {exc}", file=sys.stderr)
         finally:
+            if self._recorded_sim_step is not None:
+                self.sim.step = self._recorded_sim_step
+                self._recorded_sim_step = None
+            self.demo_rgb = None
             if self.fast is not None:
                 self.fast.close()
             self.fast = None

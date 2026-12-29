@@ -186,6 +186,19 @@ def _fast_loop_score(rows: list[dict], start: dict, dt: float) -> dict:
     }
 
 
+def _preclose_tcp_errors(rows: list[dict], dt: float) -> list[float]:
+    """Common pre-close metric for control variants, including the fast loop off."""
+    errors = []
+    for grasp in rows:
+        if grasp["kind"] != "grasp" or "preclose_samples" not in grasp:
+            continue
+        for sample in grasp["preclose_samples"]:
+            if 0 < (grasp["close_step"] - sample["sim_step"]) * dt <= 0.100000001:
+                error = np.asarray(sample["tcp_xyz"][:2]) - sample["reference_xyz"][:2]
+                errors.append(float(np.linalg.norm(error)))
+    return errors
+
+
 def score_episode(directory: Path) -> dict[str, Any]:
     events = read_jsonl(directory / "events.jsonl")
     rows = read_jsonl(directory / "rt_trace.jsonl")
@@ -294,6 +307,8 @@ def score_episode(directory: Path) -> dict[str, Any]:
         "tracker_first_hit": 0 in tracker_matches,
         "moving_sample_available": moving_available,
         "injection_bound": start.get("target") is not None,
+        **({"pregrasp_tcp_xy_m": _preclose_tcp_errors(rows, dt)}
+           if any("preclose_samples" in row for row in rows) else {}),
         "servo_engagements": sum(row["kind"] == "servo_engage" for row in rows),
         "grasps": sum(row["kind"] == "grasp" for row in rows),
         "distractors": sum(row.get("event_type") == "human_distractor" for row in rows),
@@ -449,7 +464,7 @@ def paired_comparison(episodes: list[dict], baseline: list[dict], draws: int = 2
     return output
 
 
-def load_episodes(paths: list[Path]) -> list[dict]:
+def episode_directories(paths: list[Path]) -> list[Path]:
     directories: set[Path] = set()
 
     def add_manifest(manifest: Path) -> None:
@@ -478,7 +493,11 @@ def load_episodes(paths: list[Path]) -> list[dict]:
                                if run_roots.isdisjoint(item.parents))
     if not directories:
         raise ValueError("no complete evaluation episodes found")
-    return [score_episode(directory) for directory in sorted(directories)]
+    return sorted(directories)
+
+
+def load_episodes(paths: list[Path]) -> list[dict]:
+    return [score_episode(directory) for directory in episode_directories(paths)]
 
 
 def markdown(groups: list[dict]) -> str:

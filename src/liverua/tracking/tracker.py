@@ -148,15 +148,15 @@ class RGBDTracker:
                                centre_world, centre_uv.copy(), bg)
         self._track_id += 1
         stabilized = centre_uv if centre_world is None else None
-        self._visible(frame, centre_world, stabilized, n_pixels, len(points), 1.0, 0)
+        self._visible(frame, centre_world, stabilized, n_pixels, len(points), 1.0, 0, (x0, y0, x1, y1))
         return True
 
-    def _visible(self, frame, centre, stabilized_uv, pixels, features, confidence, bg_inliers):
+    def _visible(self, frame, centre, stabilized_uv, pixels, features, confidence, bg_inliers, image_box):
         position = tuple(map(float, centre)) if centre is not None else None
         self._latest = TrackObservation(
             frame.episode_id, frame.primitive_id, frame.sim_time_s, self._target,
             position, float(confidence), pixels, features, False, 0.0, False,
-            tuple(map(float, stabilized_uv)) if stabilized_uv is not None else None, bg_inliers, self._track_id,
+            tuple(map(float, stabilized_uv)) if stabilized_uv is not None else None, bg_inliers, self._track_id, image_box,
         )
         if position is not None and not (frame.robot.holding or frame.robot.gripper_transition):
             self._history.append(PositionSample(frame.sim_time_s, position, float(confidence)))
@@ -225,8 +225,12 @@ class RGBDTracker:
             anchor.centre_world = centre
         else:
             anchor.last_uv = centre
+        visible_points = points[consistent]
+        low = np.floor(visible_points.min(axis=0))
+        high = np.ceil(visible_points.max(axis=0)) + 1
+        image_box = tuple(map(float, (*low, *high)))
         self._visible(frame, centre if cal is not None else None, centre if cal is None else None,
-                      int(counts[consistent].sum()), support, confidence, bg_inliers)
+                      int(counts[consistent].sum()), support, confidence, bg_inliers, image_box)
         return True
 
     def update(self, frame: RGBDFrame) -> TrackObservation | None:

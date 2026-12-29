@@ -122,6 +122,7 @@ class TrackObservation:
     stabilized_uv: tuple[float, float] | None = None
     background_inliers: int = 0
     track_id: int = 0
+    image_box_xyxy: tuple[float, float, float, float] | None = None
 
     @property
     def fresh(self) -> bool:
