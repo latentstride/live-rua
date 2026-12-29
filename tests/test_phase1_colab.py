@@ -6,6 +6,8 @@ import base64
 import hashlib
 import io
 import json
+import os
+import subprocess
 import sys
 import threading
 import urllib.error
@@ -48,6 +50,55 @@ def test_gpu_profile_uses_reported_memory(colab, name, memory, preset, reserve, 
         colab.cfg.detect_gpu(raw, "mismatch")
     with pytest.raises(ValueError, match="exactly one"):
         colab.cfg.detect_gpu(f"{raw}\n{raw}")
+
+
+@pytest.mark.parametrize(("backend", "gpu", "native", "open_vocab", "l4"), [
+    ("sam3", "NVIDIA A100", True, False, False),
+    ("open_vocab_gdino_sam2", "NVIDIA L4", False, True, True),
+    ("fallback", "NVIDIA L4", False, False, True),
+    ("cpu_fallback", "NVIDIA A100", False, False, False),
+])
+def test_bootstrap_installs_and_checks_only_selected_dependencies(tmp_path, backend, gpu, native, open_vocab, l4):
+    script = Path(__file__).resolve().parents[1] / "scripts/colab/bootstrap.sh"
+    work = tmp_path / "work"
+    commands = tmp_path / "bin"
+    commands.mkdir()
+    stub = commands / "stub"
+    stub.write_text("""#!/bin/bash
+printf '%s %s\n' "$0" "$*" >> "$COMMAND_LOG"
+case "${0##*/}" in
+  nvidia-smi) printf '%s\n' "$GPU_NAME" ;;
+  uname) echo x86_64 ;;
+  git) [[ " $* " != *" rev-parse "* ]] || echo fixture-revision ;;
+  python3) echo fixture-revision ;;
+esac
+""")
+    stub.chmod(0o755)
+    for command in ("uname", "nvidia-smi", "df", "free", "apt-get", "ldconfig", "ls", "git", "python3", "uv"):
+        (commands / command).symlink_to(stub)
+    for name in ("policy", "vllm", "sam", "libero"):
+        python = work / f"envs/{name}/bin/python"
+        python.parent.mkdir(parents=True)
+        python.symlink_to(stub)
+    harness = work / "Fast-RUA/harness"
+    setup = harness / "scripts/setup/setup_libero.sh"
+    setup.parent.mkdir(parents=True)
+    setup.touch()
+    libero_env = harness / ".bench-data/libero-pro/env.sh"
+    libero_env.parent.mkdir(parents=True)
+    libero_env.write_text('LIBERO_BENCH_PY="$LIVERUA_WORK/envs/libero/bin/python"\n')
+    log = tmp_path / "commands.log"
+    env = {**os.environ, "PATH": f"{commands}:{os.environ['PATH']}", "LIVERUA_WORK": str(work),
+           "LIVERUA_PERCEPTION_BACKEND": backend, "COMMAND_LOG": str(log), "GPU_NAME": gpu}
+    subprocess.run(["bash", script], env=env, check=True, capture_output=True, text=True)
+    calls = log.read_text()
+    for package in ("pycocotools==2.0.11", "build_sam3_image_model", "sam3 @ git+"):
+        assert (package in calls) == native
+    for symbol in ("GroundingDinoForObjectDetection", "Sam2Processor", "open_vocab.py --help"):
+        assert (symbol in calls) == open_vocab
+    for package in ("accelerate==1.12.0", "peft==0.18.1", "bitsandbytes==0.49.2", "Linear4bit"):
+        assert (package in calls) == l4
+    assert ("envs/sam/bin/python" in calls) == (native or open_vocab)
 
 
 def test_gpu_memory_query_includes_graphics_and_compute(colab):

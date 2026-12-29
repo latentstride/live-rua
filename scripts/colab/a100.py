@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shutil
 import signal
@@ -60,7 +61,7 @@ def score_run(root: Path, matrix, phase: str) -> list[dict]:
 def choose_backend(root: Path, token: str | None) -> str:
     path = root / "manifest.json"
     if not path.exists():
-        return select_backend("auto", False, token)
+        return select_backend(os.environ.get("LIVERUA_PERCEPTION_BACKEND", "auto"), False, token)
     backend = load_json(path)["config"]["perception_backend"]
     if backend == "sam3":
         sam_access(token)

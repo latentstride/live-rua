@@ -37,7 +37,8 @@ def run_process(argv, deadline, *, env, log=None) -> None:
 
 
 def launch(source: Path, source_id: str, drive: Path, work: Path, run_id: str,
-           rate: float, balance: float, started: float, token: str | None) -> None:
+           rate: float, balance: float, started: float, token: str | None,
+           backend: str = "open_vocab_gdino_sam2") -> None:
     plan = source / "configs/a100_paired_eval.json"
     data = load_json(plan)
     expand(data)
@@ -46,10 +47,10 @@ def launch(source: Path, source_id: str, drive: Path, work: Path, run_id: str,
     with (root / ".a100.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         budget = Budget(root / "cu-ledger.json", data["budget"], rate)
-        run_gates(source, source_id, drive, work, root, plan, budget, balance, started, token)
+        run_gates(source, source_id, drive, work, root, plan, budget, balance, started, token, backend)
 
 
-def run_gates(source, source_id, drive, work, root, plan, budget, balance, started, token):
+def run_gates(source, source_id, drive, work, root, plan, budget, balance, started, token, backend):
     def status(gate):
         path = root / f"gate{gate}.json"
         return load_json(path).get("status") if path.is_file() else None
@@ -63,8 +64,11 @@ def run_gates(source, source_id, drive, work, root, plan, budget, balance, start
     if not math.isfinite(balance) or required > balance:
         raise ValueError("displayed CU balance cannot cover the remaining authorized budget")
     if (root / "manifest.json").exists():
-        if load_json(root / "manifest.json")["config"]["source_id"] != source_id:
+        previous = load_json(root / "manifest.json")["config"]
+        if previous["source_id"] != source_id:
             raise ValueError("resume requires the original source archive")
+        if previous["perception_backend"] != backend:
+            raise ValueError("resume requires the original perception backend")
     else:
         # This identity also covers bootstrap failures before the episode manifest is created.
         source_file = root / "source-id.txt"
@@ -77,9 +81,12 @@ def run_gates(source, source_id, drive, work, root, plan, budget, balance, start
     if gpu.preset not in ("a100_80g", "a100_40g"):
         raise ValueError("select an A100 runtime")
 
-    env = {**os.environ, "LIVERUA_WORK": str(work), "MPLBACKEND": "Agg"}
+    if backend not in ("sam3", "open_vocab_gdino_sam2"):
+        raise ValueError("A100 paired evaluation requires a model-backed perception service")
+    env = {**os.environ, "LIVERUA_WORK": str(work), "MPLBACKEND": "Agg",
+           "LIVERUA_PERCEPTION_BACKEND": backend}
     env.pop("HF_TOKEN", None)
-    stamp = work / f".a100-bootstrap-{source_id}"
+    stamp = work / f".a100-bootstrap-{source_id}-{backend}"
     scripts = source / "scripts/colab"
     stages = (2,) if status(1) == "passed" else (1, 2)
     for gate in stages:
