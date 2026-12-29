@@ -102,8 +102,46 @@ def probe_perception(out: Path, backend: str) -> None:
         sim.close()
 
 
+def probe_bindings(cases: Path, out: Path) -> None:
+    from a100_plan import expand
+    from rua_harness.benches.egl import pin
+
+    pin("0")
+    from rua_harness.benches.libero.profiles import resolve_profile
+    from rua_harness.benches.libero.sim import LiberoSim
+
+    from liverua.events import DynamicEventManager, DynamicEventSpec
+
+    plan = json.loads(cases.read_text())
+    smoke, blocks = expand(plan)
+    pairs = sorted({(ep.task, ep.seed) for ep in smoke}
+                   | {(ep.task, ep.seed) for block in blocks for ep in block})
+    results = []
+    for task, seed in pairs:
+        spec = plan["task_bindings"][task]
+        redirect = spec["redirect"]
+        sim = LiberoSim(task, **resolve_profile("libero", task, seed))
+        try:
+            sim.reset(seed)
+            manager = DynamicEventManager(sim, DynamicEventSpec(
+                mode="moving_target", target_obj=spec["injection_target"],
+                alt_obj=redirect["object"], alt_dst=redirect["destination"],
+            ))
+            check = manager.check_goal_switch()
+            if manager.target_name != spec["injection_target"] or manager.target_world_pos() is None:
+                raise ValueError(f"{task}/{seed}: failed to resolve moving object")
+            if check.get("error") or check["goal_switch_success"]:
+                raise ValueError(f"{task}/{seed}: goal switch invalid or already satisfied")
+            results.append({"task": task, "seed": seed, "target": manager.target_name, "redirect": check})
+        finally:
+            sim.close()
+    out.write_text(json.dumps({"checks": results}, indent=2) + "\n", encoding="utf-8")
+
+
 if __name__ == "__main__":
-    if len(sys.argv) == 3:
+    if len(sys.argv) == 4 and sys.argv[1] == "--paired":
+        probe_bindings(Path(sys.argv[2]), Path(sys.argv[3]))
+    elif len(sys.argv) == 3:
         probe_perception(Path(sys.argv[1]), sys.argv[2])
     else:
         main(Path(sys.argv[1]))

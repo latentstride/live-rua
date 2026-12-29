@@ -46,7 +46,7 @@ def get_args() -> argparse.Namespace:
     parser.add_argument("--variants", nargs="+", choices=tuple(cfg.VARIANTS),
                         help="Run multiple paired variants on the same --tracker-cases matrix")
     parser.add_argument("--stage", choices=("smoke", "short", "all"), default="all")
-    parser.add_argument("--backend", choices=("sam3", "fallback"), default="sam3")
+    parser.add_argument("--backend", choices=("auto", "sam3", "open_vocab_gdino_sam2", "cpu_fallback", "fallback"), default="sam3")
     parser.add_argument("--fallback-on-denied", action="store_true")
     parser.add_argument("--l4-full", action="store_true")
     parser.add_argument("--planner-quant-dir", type=Path)
@@ -134,7 +134,12 @@ def execute_episode(sv: Supervisor, ep: cfg.Episode, manifest: Manifest, work: P
                "--api-base", cfg.PLANNER_URL, "--model", cfg.PLANNER_ID, "--sam3-url", cfg.SAM_URL,
                "--observer-api-base", cfg.MONITOR_URL, "--observer-model", cfg.ADAPTER_ID,
                "--polling-mode", manifest.config["polling_mode"], "--monitor-interval", "10",
-               "--perception-backend", backend, "--record-eval", "--max-turns", "25", "--budget-s", "240"]
+               "--perception-backend", backend, "--record-eval", "--max-turns", "25",
+               "--budget-s", "150" if manifest.config.get("a100_plan") else "240"]
+    if manifest.config.get("a100_plan"):
+        command += ["--context-tokens", "16384"]
+    if spec.get("demo"):
+        command += ["--demo-rgb"]
     variant = manifest.config.get("variants", {}).get(ep.variant)
     settings = variant if variant is not None else manifest.config
     tracker_mode = settings.get("tracker_mode", "off")
@@ -151,7 +156,7 @@ def execute_episode(sv: Supervisor, ep: cfg.Episode, manifest: Manifest, work: P
     try:
         try:
             sv.start("episode", command, SOURCE, stage / "runner.log")
-            sv.wait("episode", 420)
+            sv.wait("episode", 180 if manifest.config.get("a100_plan") else 420)
         finally:
             if "episode" in sv.live:
                 sv.stop_one("episode")
@@ -237,7 +242,7 @@ def main() -> None:
     ], text=True, timeout=8), args.gpu)
     backend = select_backend(args.backend, args.fallback_on_denied, token)
     split = gpu.preset == "l4_24g" and not args.l4_full
-    if args.l4_full and (gpu.preset != "l4_24g" or backend != "fallback" or not args.monitor_quant_dir):
+    if args.l4_full and (gpu.preset != "l4_24g" or backend not in ("fallback", "cpu_fallback") or not args.monitor_quant_dir):
         raise ValueError("L4 full loop requires two qualified W4 models and the CPU fallback backend")
     if gpu.preset == "l4_24g" and not args.planner_quant_dir:
         raise ValueError("L4 needs a qualified prequantized W4 planner directory")
@@ -255,7 +260,9 @@ def main() -> None:
     qual = load_json(args.qualification) if args.qualification else {}
     planner, planner_spec = stage_quantized(args.planner_quant_dir, "planner", qual, work) if args.planner_quant_dir else (None, None)
     monitor, monitor_spec = stage_quantized(args.monitor_quant_dir, "monitor", qual, work) if args.monitor_quant_dir else (None, None)
-    run_id = args.run_id if backend == "sam3" or args.run_id.endswith("-fallback") else identifier(f"{args.run_id}-fallback")
+    suffix = {"sam3": "", "fallback": "-fallback", "cpu_fallback": "-cpu-fallback",
+              "open_vocab_gdino_sam2": "-open-vocab"}[backend]
+    run_id = args.run_id if args.run_id.endswith(suffix) else identifier(f"{args.run_id}{suffix}")
     drive_run = drive / "results" / run_id
     metadata = {
         "source_id": args.source_id, "polling_mode": args.polling_mode, "perception_backend": backend,
@@ -266,7 +273,8 @@ def main() -> None:
         "topology": "split_l4" if split else "joint",
         "pins": {"fast_rua": cfg.FASTRUA, "libero_pro": cfg.LIBERO_PRO, "libero": cfg.LIBERO,
                  "libero_assets": cfg.LIBERO_ASSETS, "sam3_source": cfg.SAM_SOURCE, "vllm": cfg.VLLM,
-                 "hf": {model.name: model.revision for model in (cfg.PLANNER, cfg.MONITOR, cfg.LORA, cfg.SAM)}},
+                 "hf": {model.name: model.revision for model in (cfg.PLANNER, cfg.MONITOR, cfg.LORA, cfg.SAM,
+                        *([cfg.GDINO, cfg.SAM2] if backend == "open_vocab_gdino_sam2" else []))}},
         "planner_quant": planner_spec, "monitor_quant": monitor_spec,
     }
     print(f"Run {run_id} · {gpu.preset} · {backend} · GPU ceiling {gpu.ceiling_mib} MiB", flush=True)

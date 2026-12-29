@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, TextIO
 
 import numpy as np
+from PIL import Image
 from rua_harness.benches import arm as A
 from rua_harness.benches.armserver import (
     Refused,
@@ -58,6 +59,7 @@ class InterruptibleLiberoServer(BaseLiberoServer):
         self.tracking_input: AgentViewInput | None = None
         self.fast: FastExecution | None = None
         self.sam = None
+        self.demo_rgb: Path | None = None
 
     def open(
         self,
@@ -147,6 +149,20 @@ class InterruptibleLiberoServer(BaseLiberoServer):
                           "speed_m_s": spec.speed if spec.mode == "moving_target" else None,
                           "perception_backend": os.environ.get("RT_PERCEPTION_BACKEND", "unspecified"),
                           "initial_goal_switch": self.event_mgr.check_goal_switch()})
+        if demo_dir := os.environ.get("RT_DEMO_RGB_DIR"):
+            self.demo_rgb = Path(demo_dir)
+            self.demo_rgb.mkdir()
+            self._save_demo_frame()
+            step = self.sim.step
+
+            def recorded_step(action):
+                before = self.sim.steps
+                alive = step(action)
+                if self.sim.steps != before and self.sim.steps % 4 == 0:
+                    self._save_demo_frame()
+                return alive
+
+            self.sim.step = recorded_step
         self.rt_metrics = install_interruptible_arm(
             self.robot,
             event_mgr=self.event_mgr,
@@ -160,6 +176,10 @@ class InterruptibleLiberoServer(BaseLiberoServer):
             fast=self.fast,
         )
         return out
+
+    def _save_demo_frame(self) -> None:
+        rgb = self.sim.observe(["agentview"], robot_mask=False)["images"]["agentview"]
+        Image.fromarray(rgb).save(self.demo_rgb / f"{self.sim.steps:04d}.png")
 
     def _locate_target(self, rgb, target: str) -> TargetROI | None:
         from rua_harness.vision.sam3_client import Sam3Error
@@ -323,6 +343,10 @@ class InterruptibleLiberoServer(BaseLiberoServer):
 
     def op_close(self) -> dict:
         try:
+            if self.demo_rgb is not None:
+                if self.sim.steps % 4:
+                    self._save_demo_frame()
+                self.demo_rgb = None
             if self.metrics_path is not None or self.trace is not None:
                 status = self.sim.status() if self.sim is not None else {}
                 events = self.event_mgr.summary() if self.event_mgr is not None else {}

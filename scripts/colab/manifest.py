@@ -56,9 +56,21 @@ def validate_episode(directory: Path, spec: dict, config: dict) -> dict:
         raise ValueError("Harness did not initialize the perception endpoint")
     if any(event.get("kind") in ("error", "perception_unavailable") for event in events):
         raise ValueError("Harness recorded a protocol or perception error")
-    if OOM.search((directory / "server.log").read_text(errors="replace")):
+    server_log = (directory / "server.log").read_text(errors="replace")
+    if OOM.search(server_log):
         raise ValueError("simulator reported out of memory")
+    if config.get("a100_plan"):
+        bad_response = any(event.get("kind") == "request" and (
+            event.get("status") != 200 or event.get("finish_reason") == "length"
+        ) for event in events)
+        timeout = re.search(r"\btimed out\b|\btimeout(?:error|exception)\b|illegal memory access", server_log, re.I)
+        if result["end"] == "time_limit" or bad_response or timeout:
+            raise ValueError("A100 planner or monitor request failed, timed out or truncated")
+        if spec.get("demo") and len(list((directory / "demo-rgb").glob("*.png"))) < 2:
+            raise ValueError("missing demo RGB sequence")
     score = score_episode(directory)
+    if spec["scenario"] == "goal_switch" and score["goal_switch_verdict_error"]:
+        raise ValueError("could not resolve the goal-switch objects")
     expected = {"task": spec["task"], "seed": spec["seed"], "scenario": spec["scenario"],
                 "observer_mode": spec["observer"], "cohort": spec["cohort"], "speed_m_s": spec["speed"],
                 "polling_mode": config["polling_mode"], "perception_backend": config["perception_backend"]}

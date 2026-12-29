@@ -7,10 +7,12 @@ import base64
 import hashlib
 import io
 import json
+import logging
 import math
 import os
 import time
 from collections import OrderedDict
+from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Lock
 
@@ -91,80 +93,111 @@ def color_masks(rgb: np.ndarray, text: str, limit: int) -> list[np.ndarray]:
             for _, mask in masks[:limit]]
 
 
-def _xy(point, w: int, h: int) -> tuple[int, int]:
-    x, y = map(float, point)
-    if not (0 <= x < w and 0 <= y < h):
-        raise ValueError("prompt coordinates outside image")
-    return int(x), int(y)
+def _number(value) -> float:
+    if type(value) not in (int, float) or not math.isfinite(value):
+        raise ValueError("expected a finite number")
+    return float(value)
+
+
+@dataclass
+class Prompt:
+    kind: str
+    limit: int
+    threshold: float
+    text: str | None = None
+    box: list[float] | None = None
+    points: list[list[float]] | None = None
+    labels: list[int] | None = None
+    multimask: bool = False
+
+
+def parse_prompt(body: dict, w: int, h: int) -> Prompt:
+    limit = body.get("max_masks", 8)
+    threshold = _number(body.get("min_score", 0))
+    if type(limit) is not int or not 1 <= limit <= 64 or not 0 <= threshold <= 1:
+        raise ValueError("bad max_masks or min_score")
+    text, box, points, labels, multi = (body.get(key) for key in ("text", "box", "points", "labels", "multimask"))
+    if multi is not None and type(multi) is not bool:
+        raise ValueError("multimask must be boolean")
+    if text is not None:
+        if any(value is not None for value in (box, points, labels)) or not isinstance(text, str) or not text.strip():
+            raise ValueError("provide text or a geometric prompt")
+        if len(text) > 300:
+            raise ValueError("text prompt is too long")
+        return Prompt("text", limit, threshold, text=text.strip())
+    if box is not None:
+        if not isinstance(box, list) or len(box) != 4:
+            raise ValueError("expected four box coordinates")
+        x0, y0, x1, y1 = map(_number, box)
+        if not (x0 < x1 and y0 < y1 and 0 <= x1 and 0 <= y1 and x0 < w and y0 < h):
+            raise ValueError("expected a non-empty box overlapping the image")
+        box = [max(0, x0), max(0, y0), min(x1, w - 1), min(y1, h - 1)]
+    if points is not None:
+        if not isinstance(points, list) or not 1 <= len(points) <= 64:
+            raise ValueError("expected 1 to 64 points")
+        for point in points:
+            if not isinstance(point, list) or len(point) != 2:
+                raise ValueError("expected [x, y] per point")
+            x, y = map(_number, point)
+            if not (0 <= x < w and 0 <= y < h):
+                raise ValueError("prompt coordinates outside image")
+        labels = [1] * len(points) if labels is None else labels
+        if not isinstance(labels, list) or len(labels) != len(points) or any(label not in (0, 1) for label in labels):
+            raise ValueError("expected one binary label for each point")
+        if box is None and 1 not in labels:
+            raise ValueError("expected at least one positive point")
+        labels = list(map(int, labels))
+    elif labels is not None or box is None:
+        raise ValueError("supply text, box or points")
+    kind = "points+box" if box is not None and points is not None else "points" if points is not None else "box"
+    multimask = multi if multi is not None else kind == "points" and len(points) == 1
+    return Prompt(kind, limit, threshold, box=box, points=points, labels=labels, multimask=multimask)
 
 
 def prompt_masks(rgb: np.ndarray, body: dict) -> tuple[str, list[dict]]:
     h, w = rgb.shape[:2]
-    limit = body.get("max_masks", 8)
-    threshold = float(body.get("min_score", 0))
-    if type(limit) is not int or not 1 <= limit <= 64 or not math.isfinite(threshold) or not 0 <= threshold <= 1:
-        raise ValueError("bad max_masks or min_score")
-    text = body.get("text")
-    if body.get("multimask") is not None and type(body["multimask"]) is not bool:
-        raise ValueError("multimask must be boolean")
-    if text is not None:
-        if any(body.get(key) is not None for key in ("box", "points", "labels")) or not isinstance(text, str) or not text.strip():
-            raise ValueError("provide text or a geometric prompt")
+    prompt = parse_prompt(body, w, h)
+    threshold = prompt.threshold
+    if prompt.text is not None:
         score = 0.6
-        return "text", [encode_mask(mask, score) for mask in color_masks(rgb, text, limit)
+        return "text", [encode_mask(mask, score) for mask in color_masks(rgb, prompt.text, prompt.limit)
                         if score >= threshold]
-
-    has_box, has_points = body.get("box") is not None, body.get("points") is not None
     region = np.ones((h, w), dtype=bool)
-    if has_box:
-        left, top, right, bottom = map(float, body["box"])
-        if not all(map(math.isfinite, (left, top, right, bottom))) or not left < right or not top < bottom:
-            raise ValueError("expected a non-empty box")
-        if right < 0 or bottom < 0 or left >= w or top >= h:
-            raise ValueError("box outside image")
-        x0, y0, x1, y1 = map(int, (max(left, 0), max(top, 0), min(right, w - 1), min(bottom, h - 1)))
+    if prompt.box is not None:
+        x0, y0, x1, y1 = map(int, prompt.box)
         region[:] = False
         region[y0:y1 + 1, x0:x1 + 1] = True
-    if has_points:
-        points = [_xy(point, w, h) for point in body["points"]]
-        labels = body.get("labels")
-        if labels is None:
-            labels = [1] * len(points)
-        if not points or len(labels) != len(points) or any(label not in (0, 1) for label in labels):
-            raise ValueError("expected one binary label for each point")
-        if not has_box and 1 not in labels:
-            raise ValueError("expected at least one positive point")
+    mask = region
+    if prompt.points is not None:
+        points = [tuple(map(int, point)) for point in prompt.points]
         pixels = rgb.astype(np.int16)
         mask = np.zeros_like(region)
-        for (x, y), label in zip(points, labels):
+        for (x, y), label in zip(points, prompt.labels):
             if label == 1 and region[y, x]:
                 colors = np.max(np.abs(pixels - pixels[y, x]), axis=2) <= 32
                 mask |= component(colors & region, (x, y))
-        for (x, y), label in zip(points, labels):
+        for (x, y), label in zip(points, prompt.labels):
             if label == 0 and mask[y, x]:
                 colors = np.max(np.abs(pixels - pixels[y, x]), axis=2) <= 16
                 mask &= ~component(colors & mask, (x, y))
-    elif has_box and body.get("labels") is None:
-        mask = region
-    else:
-        raise ValueError("supply text, box or points")
+    kind = prompt.kind
     score = 0.8
-    kind = "points+box" if has_box and has_points else "points" if has_points else "box"
     return kind, [encode_mask(mask, score)] if mask.any() and score >= threshold else []
 
 
 class Service:
-    def __init__(self, cache_images: int):
+    def __init__(self, cache_images: int, backend: str = "fallback", device: str = "cpu", segment=prompt_masks):
         if cache_images < 1:
             raise ValueError("cache-images must be positive")
         self.limit = cache_images
+        self.backend, self.device, self.segment = backend, device, segment
         self.images: OrderedDict[str, np.ndarray] = OrderedDict()
         self.lock = Lock()
 
     def dispatch(self, method: str, path: str, body: dict) -> tuple[int, dict]:
         started = time.monotonic()
         if (method, path) == ("GET", "/health"):
-            return 200, {"ok": True, "perception_backend": "fallback", "device": "cpu", "pid": os.getpid()}
+            return 200, {"ok": True, "perception_backend": self.backend, "device": self.device, "pid": os.getpid()}
         if (method, path) == ("POST", "/image"):
             rgb = decode_picture(body)
             h, w = rgb.shape[:2]
@@ -188,7 +221,7 @@ class Service:
                 if rgb is None:
                     return 404, {"error": "unknown image"}
                 self.images.move_to_end(key)
-            kind, masks = prompt_masks(rgb, body)
+            kind, masks = self.segment(rgb, body)
             h, w = rgb.shape[:2]
             return 200, {"kind": kind, "masks": masks, "h": h, "w": w,
                          "ms": (time.monotonic() - started) * 1000, "wait_ms": 0.0}
@@ -220,6 +253,9 @@ class Handler(BaseHTTPRequestHandler):
             status, result = self.server.service.dispatch(method, self.path.split("?", 1)[0], body)
         except (ValueError, TypeError, OSError, OverflowError) as exc:
             status, result = 400, {"error": str(exc)}
+        except RuntimeError:
+            logging.exception("segmentation inference failed")
+            status, result = 500, {"error": "segmentation inference failed"}
         self.reply(status, result)
 
     def reply(self, status: int, body: dict) -> None:
@@ -231,14 +267,19 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
 
+def serve(port: int, service: Service) -> None:
+    with ThreadingHTTPServer(("127.0.0.1", port), Handler) as server:
+        server.service = service
+        server.serve_forever()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=18300)
     parser.add_argument("--cache-images", type=int, default=16)
+    parser.add_argument("--backend", choices=("cpu_fallback", "fallback"), default="cpu_fallback")
     args = parser.parse_args()
-    with ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
-        server.service = Service(args.cache_images)
-        server.serve_forever()
+    serve(args.port, Service(args.cache_images, backend=args.backend))
 
 
 if __name__ == "__main__":

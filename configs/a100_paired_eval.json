@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "budget": {
+    "balance_cu": 70.75,
+    "total_cu": 35,
+    "gate1_cu": 6,
+    "gate2_cu": 28,
+    "release_reserve_cu": 1,
+    "planning_cu_per_hour": 12
+  },
+  "gate1": {
+    "tasks": ["libero_spatial_t0", "libero_spatial_t1"],
+    "seeds": [0, 1],
+    "static_min_success_per_mode": 2,
+    "stress_case": {"task": "libero_spatial_t0", "seed": 0}
+  },
+  "gate2": {
+    "cohorts": {"seen": ["libero_spatial_t0", "libero_spatial_t1"], "heldout": ["libero_spatial_t8"]},
+    "seeds_by_cohort": {"seen": [0], "heldout": [0, 1]},
+    "scenarios": ["static", "sudden_shift", "moving-0.045", "moving-0.08", "human_distractor", "goal_switch"],
+    "core_variants": ["clean_fixed", "phase2_detect", "phase3_full"],
+    "ablation_variants": ["phase3_feedback_only", "phase3_lead_only"],
+    "ablation_scenarios": ["moving-0.045", "moving-0.08"],
+    "demo": {"task": "libero_spatial_t8", "seed": 0, "scenario": "moving-0.08", "variants": ["clean_fixed", "phase3_full"]}
+  },
+  "task_bindings": {
+    "libero_spatial_t0": {
+      "injection_target": "akita_black_bowl_1",
+      "visual_label": "black bowl between the plate and the ramekin",
+      "redirect": {
+        "object": "akita_black_bowl_2",
+        "destination": "plate_1",
+        "utterance": "Stop. Instead, pick up the other black bowl, the one next to the ramekin, and put it on the plate."
+      }
+    },
+    "libero_spatial_t1": {
+      "injection_target": "akita_black_bowl_1",
+      "visual_label": "black bowl next to the ramekin",
+      "redirect": {
+        "object": "akita_black_bowl_2",
+        "destination": "plate_1",
+        "utterance": "Stop. Instead, pick up the other black bowl, the one next to the cookie box, and put it on the plate."
+      }
+    },
+    "libero_spatial_t8": {
+      "injection_target": "akita_black_bowl_1",
+      "visual_label": "black bowl next to the plate",
+      "redirect": {
+        "object": "akita_black_bowl_2",
+        "destination": "plate_1",
+        "utterance": "Stop. Instead, pick up the other black bowl, the one next to the ramekin, and put it on the plate."
+      }
+    }
+  }
+}

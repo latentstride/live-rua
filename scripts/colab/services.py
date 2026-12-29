@@ -50,6 +50,7 @@ class Supervisor:
         self.sample_after = 0.0
         self.peaks: dict[str, dict] = defaultdict(lambda: {"device_mib": 0, "processes": {}})
         self.last_sample_at = 0.0
+        self.perception_ceiling_mib: int | None = None
 
     def __enter__(self):
         return self
@@ -96,6 +97,9 @@ class Supervisor:
                                      "device_mib": used, "processes": processes}) + "\n")
         self.last_sample_at = now
         self.sample_after = now + 0.5
+        if limit := self.perception_ceiling_mib:
+            if sum(row["mib"] for row in processes if row["role"] == "perception") > limit:
+                raise RuntimeError(f"Perception exceeded {limit} MiB of device memory")
         if used > self.gpu.ceiling_mib:
             raise RuntimeError(f"GPU memory guard tripped: {used} MiB > {self.gpu.ceiling_mib} MiB")
 
@@ -170,14 +174,17 @@ def signal_groups(processes: list[subprocess.Popen], sig: int) -> None:
 
 
 def sam_command(work: Path, source: Path, backend: str) -> list[str]:
-    if backend == "fallback":
+    if backend in ("fallback", "cpu_fallback"):
         return [str(work / "envs/policy/bin/python"), str(source / "scripts/colab/fallback.py"),
-                "--port", "18300", "--cache-images", "16"]
+                "--port", "18300", "--cache-images", "16", "--backend", backend]
+    if backend == "open_vocab_gdino_sam2":
+        return [str(work / "envs/sam/bin/python"), str(source / "scripts/colab/open_vocab.py"),
+                "--port", "18300", "--cache-images", "16", "--models", str(work / "models")]
     return [str(work / "envs/sam/bin/python"), str(work / "Fast-RUA/harness/services/sam3_server.py"),
             "--port", "18300", "--cache-images", "16", "--checkpoint", str(work / "models" / SAM.name / "sam3.pt")]
 
 
-def vllm_command(work: Path, role: str, gpu: GPU, quantized: Path | None) -> list[str]:
+def vllm_command(work: Path, role: str, gpu: GPU, quantized: Path | None, *, a100_paired: bool = False) -> list[str]:
     model = PLANNER if role == "planner" else MONITOR
     path = quantized or (work / "models" / model.name)
     # vLLM checks this fraction against free memory at startup even with a fixed KV allocation.
@@ -192,10 +199,17 @@ def vllm_command(work: Path, role: str, gpu: GPU, quantized: Path | None) -> lis
         "--default-chat-template-kwargs", '{"enable_thinking":false}', "--kv-cache-memory-bytes", "1610612736",
         "--gpu-memory-utilization", utilization,
     ]
+    if a100_paired:
+        utilization = "0.24" if gpu.preset == "a100_80g" else "0.20"
+        command[command.index("--gpu-memory-utilization") + 1] = utilization
+        cache_mib = (2304 if gpu.preset == "a100_40g" else 2560) if role == "planner" else 1280
+        command[command.index("--kv-cache-memory-bytes") + 1] = str(cache_mib * 1024**2)
     if role == "planner":
         command += ["--port", "18080", "--served-model-name", PLANNER_ID, "--max-model-len", "16384",
                     "--enable-auto-tool-choice", "--tool-call-parser", "qwen3_xml"]
-        if gpu.planner_offload_gib and quantized is None:
+        if a100_paired and gpu.preset == "a100_40g" and quantized is None:
+            command += ["--quantization", "fp8"]
+        if not a100_paired and gpu.planner_offload_gib and quantized is None:
             command += ["--cpu-offload-gb", str(gpu.planner_offload_gib)]
     else:
         command += ["--port", "7060", "--max-model-len", "8192"]

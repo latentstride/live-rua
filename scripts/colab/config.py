@@ -40,6 +40,14 @@ MONITOR = Model("jdopensource/JoyAI-VL-Interaction", "86124c620faddd7be7b7f2722f
 LORA = Model("heart666888/LiveRUA-JoyAI-VL-8B-LoRA", "b0bf632d9b7244da94b4df60189ebf8d27e86a8d", 349_250_000)
 SAM = Model("facebook/sam3", "3c879f39826c281e95690f02c7821c4de09afae7", 3_450_000_000, ("sam3.pt",))
 
+GDINO = Model("IDEA-Research/grounding-dino-tiny", "a2bb814dd30d776dcf7e30523b00659f4f141c71", 689_359_096, (
+    "added_tokens.json", "config.json", "model.safetensors", "preprocessor_config.json",
+    "special_tokens_map.json", "tokenizer.json", "tokenizer_config.json", "vocab.txt",
+))
+SAM2 = Model("facebook/sam2.1-hiera-small", "ee5bba1d82bb8749febdf90f45e84b687142ba03", 184_305_280, (
+    "config.json", "model.safetensors", "preprocessor_config.json", "processor_config.json",
+))
+
 
 @dataclass(frozen=True)
 class GPU:

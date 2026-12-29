@@ -9,6 +9,7 @@ from typing import Any
 
 import numpy as np
 
+from liverua.benches.libero.context_window import bounded_ask
 from liverua.benches.libero.terminal import TERMINAL_MARK, mark_terminal_approaches
 from liverua.interruptible import ORACLE_MODES, POLLING_MODES
 from liverua.observer import TRACKER_MODES, TRACKER_RATES
@@ -69,7 +70,9 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--tracker-target", default="", help="Visual label for tracker ROI and SAM3 text acquisition")
     p.add_argument("--tracker-bbox", type=int, nargs=4, metavar=("X0", "Y0", "X1", "Y1"),
                    help="First agentview ROI in half-open pixel bounds")
-    p.add_argument("--perception-backend", choices=("sam3", "fallback", "unspecified"), default="unspecified")
+    p.add_argument("--perception-backend", choices=("sam3", "open_vocab_gdino_sam2", "cpu_fallback", "fallback", "unspecified"), default="unspecified")
+    p.add_argument("--context-tokens", type=int, help="Use the vLLM chat tokenizer before a planner request")
+    p.add_argument("--demo-rgb", action="store_true", help="Save agentview RGB at 5 Hz of simulation time")
     p.add_argument("--record-eval", action="store_true", help="Record the offline telemetry in upstream_exact")
     p.add_argument("--episode-cohort", default="", help="Optional cohort label for offline grouping")
     args = p.parse_args()
@@ -111,6 +114,7 @@ def main() -> None:
         cur_pp = env.get("PYTHONPATH", "")
         env["PYTHONPATH"] = f"{src_root}:{cur_pp}" if cur_pp else src_root
         for k in (
+            "RT_DEMO_RGB_DIR",
             "RT_EVENT_SPEC_JSON",
             "RT_OBSERVER_SPEC_JSON",
             "RT_MONITOR_INTERVAL",
@@ -280,14 +284,18 @@ def main() -> None:
     class InterruptibleEpisode(Episode):
         def _setup(self):
             super()._setup()
-            if args.fast_loop_eval:
+            if args.fast_loop_eval or args.context_tokens:
                 ask = self.gateway.ask
 
-                def fenced_ask(*positional, **keywords):
-                    self.session.host.begin_plan()
-                    return ask(*positional, **keywords)
+                def evaluated_ask(*positional, **kwargs):
+                    if args.fast_loop_eval:
+                        self.session.host.begin_plan()
+                    if args.context_tokens:
+                        return bounded_ask(ask, args.api_base, args.context_tokens, self.rec.event, *positional,
+                                           model=self.gateway.model, output_tokens=self.gateway.max_tokens, **kwargs)
+                    return ask(*positional, **kwargs)
 
-                self.gateway.ask = fenced_ask
+                self.gateway.ask = evaluated_ask
 
         def _cell(self, code):
             return super()._cell(mark_terminal_approaches(code) if args.fast_loop_eval else code)
@@ -358,13 +366,17 @@ def main() -> None:
     session = InterruptibleLiberoSession(
         info, python=args.python, egl_device=str(args.egl), profile=args.profile
     )
-    episode_cls = InterruptibleEpisode if args.fast_loop_eval else Episode
+    episode_cls = InterruptibleEpisode if args.fast_loop_eval or args.context_tokens else Episode
     episode = episode_cls(session, Settings.from_config(cfg), out_dir)
     if record_eval:
         record_dir = episode.rec.dir.resolve()
         metrics_path = record_dir / metrics_path.name
         os.environ["RT_METRICS_PATH"] = str(metrics_path)
         os.environ["RT_TRACE_PATH"] = str(record_dir / "rt_trace.jsonl")
+    if args.demo_rgb:
+        os.environ["RT_DEMO_RGB_DIR"] = str(episode.rec.dir.resolve() / "demo-rgb")
+    else:
+        os.environ.pop("RT_DEMO_RGB_DIR", None)
     episode.run()
     print("DONE. RT metrics:", metrics_path)
 

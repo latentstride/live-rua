@@ -7,7 +7,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from config import LORA, MONITOR, PLANNER, SAM, Model
+from config import GDINO, LORA, MONITOR, PLANNER, SAM, SAM2, Model
 
 
 class SamAccessError(RuntimeError):
@@ -32,11 +32,14 @@ def sam_access(token: str | None) -> None:
 
 
 def select_backend(requested: str, fallback_on_denied: bool, token: str | None) -> str:
-    if requested == "fallback":
+    if requested in ("fallback", "cpu_fallback", "open_vocab_gdino_sam2"):
         return requested
     try:
         sam_access(token)
     except SamAccessError as exc:
+        if requested == "auto":
+            print("Native SAM3 authorization denied. Using public Grounding DINO + SAM 2.1.", flush=True)
+            return "open_vocab_gdino_sam2"
         if not fallback_on_denied:
             raise
         print(f"{exc} Using the explicitly authorized diagnostic fallback.", flush=True)
@@ -80,6 +83,8 @@ def stage_snapshot(model: Model, drive: Path, local: Path, token: str | bool) ->
 def prepare_models(drive: Path, work: Path, backend: str, *, planner_native: bool, monitor_native: bool,
                    token: str | None) -> dict:
     models = ([PLANNER] if planner_native else []) + ([MONITOR, LORA] if monitor_native else [])
+    if backend == "open_vocab_gdino_sam2":
+        models += [GDINO, SAM2]
     manifest = {model.name: stage_snapshot(model, drive, work, False) for model in models}
     if backend == "sam3":
         manifest[SAM.name] = stage_snapshot(SAM, drive, work, token or False)
