@@ -31,6 +31,7 @@ from typing import Any
 from PIL import Image
 
 from liverua.tracking import DriftDetector, DriftEvent, DriftTick, RGBDFrame, RGBDTracker, TrackObservation
+from liverua.tracking.tracker import TrackerConfig
 
 TRACKER_MODES = ("off", "shadow", "fuse")
 TRACKER_RATES = (2, 20)
@@ -99,11 +100,11 @@ class ObserverDecision:
 class TrackingMonitor:
     """Run the visual estimator and route a confirmation into the existing decision API."""
 
-    def __init__(self, mode: str, hz: int = 2):
+    def __init__(self, mode: str, hz: int = 2, *, continuous_history: bool = False):
         if mode not in TRACKER_MODES[1:] or hz not in TRACKER_RATES:
             raise ValueError("expected an active tracker mode and a supported sampling rate")
         self.mode, self.hz = mode, hz
-        self.tracker = RGBDTracker()
+        self.tracker = RGBDTracker(TrackerConfig(continuous_history=continuous_history))
         self.detector = DriftDetector()
 
     def sample(self, frame: RGBDFrame) -> tuple[TrackObservation, DriftTick] | None:

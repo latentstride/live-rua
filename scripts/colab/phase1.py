@@ -22,13 +22,12 @@ from models import SamAccessError, consume_token, prepare_models, select_backend
 from services import Supervisor, log_has_oom, sam_command, vllm_command
 
 from liverua.eval.scorer import (
-    GROUP_FIELDS,
     WINDOW_S,
-    group_episodes,
     load_episodes,
     markdown,
+    paired_comparison,
     read_jsonl,
-    summarize,
+    score_groups,
 )
 from liverua.observer import TRACKER_MODES, TRACKER_RATES
 
@@ -44,6 +43,8 @@ def get_args() -> argparse.Namespace:
     parser.add_argument("--tracker-mode", choices=TRACKER_MODES, default="off")
     parser.add_argument("--tracker-hz", type=int, choices=TRACKER_RATES, default=2)
     parser.add_argument("--tracker-cases", type=Path, help="Pre-registered paired evaluation matrix")
+    parser.add_argument("--variants", nargs="+", choices=tuple(cfg.VARIANTS),
+                        help="Run multiple paired variants on the same --tracker-cases matrix")
     parser.add_argument("--stage", choices=("smoke", "short", "all"), default="all")
     parser.add_argument("--backend", choices=("sam3", "fallback"), default="sam3")
     parser.add_argument("--fallback-on-denied", action="store_true")
@@ -134,10 +135,16 @@ def execute_episode(sv: Supervisor, ep: cfg.Episode, manifest: Manifest, work: P
                "--observer-api-base", cfg.MONITOR_URL, "--observer-model", cfg.ADAPTER_ID,
                "--polling-mode", manifest.config["polling_mode"], "--monitor-interval", "10",
                "--perception-backend", backend, "--record-eval", "--max-turns", "25", "--budget-s", "240"]
-    tracker_mode = manifest.config.get("tracker_mode", "off")
+    variant = manifest.config.get("variants", {}).get(ep.variant)
+    settings = variant if variant is not None else manifest.config
+    tracker_mode = settings.get("tracker_mode", "off")
     if tracker_mode != "off":
-        command += ["--tracker-mode", tracker_mode, "--tracker-hz", str(manifest.config["tracker_hz"]),
+        command += ["--tracker-mode", tracker_mode, "--tracker-hz", str(settings["tracker_hz"]),
                     "--tracker-target", ep.visual_label or cfg.TARGET_LABELS[ep.task]]
+    if settings.get("fast_loop_mode") is not None:
+        command += ["--fast-loop-mode", settings["fast_loop_mode"]]
+    if ep.variant is not None:
+        command += ["--evaluation-variant", ep.variant]
     phase = f"episode-{ep.id}"
     sv.enter_phase(phase)
     started = time.monotonic()
@@ -187,10 +194,17 @@ def save_report(manifest: Manifest, attempts: Path, split: bool) -> None:
     if not any(entry["state"] == "complete" for entry in manifest.data["episodes"].values()):
         return
     episodes = load_episodes([manifest.root])
-    groups = [{**dict(zip(GROUP_FIELDS, key)), **summarize(items)}
-              for key, items in group_episodes(episodes, GROUP_FIELDS).items()]
-    write_json(attempts / "score.json", {"schema_version": 1, "match_window_s": WINDOW_S,
-                                       "groups": groups, "episodes": episodes})
+    groups = score_groups(episodes)
+    report = {"schema_version": 1, "match_window_s": WINDOW_S, "groups": groups, "episodes": episodes}
+    if variants := manifest.config.get("variants"):
+        by_variant = {name: [ep for ep in episodes if ep.get("evaluation_variant") == name] for name in variants}
+        report["paired"] = [
+            {**row, "evaluation_variant": name, "baseline_variant": baseline}
+            for baseline in ("phase1", "phase2", "phase3-off") if baseline in by_variant
+            for name, items in by_variant.items() if name != baseline
+            for row in paired_comparison(items, by_variant[baseline])
+        ]
+    write_json(attempts / "score.json", report)
     (attempts / "score.md").write_text(markdown(groups), encoding="utf-8")
     if manifest.config.get("tracker_cases"):
         checks = {"artifact_gate": len(episodes) == len(manifest.data["episodes"])}
@@ -207,6 +221,10 @@ def main() -> None:
     args = get_args()
     cases = load_json(args.tracker_cases) if args.tracker_cases is not None else None
     case_episodes = cfg.tracker_matrix(cases) if cases is not None else None
+    if args.variants:
+        if case_episodes is None or args.tracker_mode != "off" or args.tracker_hz != 2:
+            raise ValueError("--variants requires --tracker-cases and uses the manifest's per-variant tracker settings")
+        case_episodes = cfg.paired_matrix(case_episodes, args.variants)
     if not math.isfinite(args.max_wall_minutes) or args.max_wall_minutes <= 0:
         raise ValueError("--max-wall-minutes must be positive")
     elapsed = max(0.0, time.time() - args.started_at_unix) if args.started_at_unix else 0.0
@@ -243,6 +261,7 @@ def main() -> None:
         "source_id": args.source_id, "polling_mode": args.polling_mode, "perception_backend": backend,
         **({"tracker_mode": args.tracker_mode, "tracker_hz": args.tracker_hz} if args.tracker_mode != "off" else {}),
         **({"tracker_cases": cases} if cases is not None else {}),
+        **({"variants": {name: asdict(cfg.VARIANTS[name]) for name in args.variants}} if args.variants else {}),
         "gpu": {key: value for key, value in asdict(gpu).items() if key != "uuid"},
         "topology": "split_l4" if split else "joint",
         "pins": {"fast_rua": cfg.FASTRUA, "libero_pro": cfg.LIBERO_PRO, "libero": cfg.LIBERO,

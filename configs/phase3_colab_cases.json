@@ -1,0 +1,14 @@
+{
+  "cohort": "seen",
+  "seeds": [0, 1],
+  "tasks": {
+    "libero_spatial_t0": {
+      "injection_target": "akita_black_bowl_1",
+      "visual_label": "black bowl between the plate and the ramekin"
+    },
+    "libero_spatial_t1": {
+      "injection_target": "akita_black_bowl_1",
+      "visual_label": "black bowl next to the ramekin"
+    }
+  }
+}

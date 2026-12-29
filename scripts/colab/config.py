@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 FASTRUA = "5c2f02c3d39a2fb89b7c31e9df61e7ded58ababc"
@@ -91,10 +91,11 @@ class Episode:
     speed: float | None = None
     injection_target: str | None = None
     visual_label: str | None = None
+    variant: str | None = None
 
     def spec(self) -> dict:
         fields = asdict(self)
-        for key in ("injection_target", "visual_label"):
+        for key in ("injection_target", "visual_label", "variant"):
             if fields[key] is None:
                 del fields[key]
         return fields
@@ -136,6 +137,27 @@ def tracker_matrix(plan: dict) -> list[Episode]:
                 episodes.append(Episode(f"{cohort}-{task}-s{seed}-{suffix}", cohort, task, seed, scenario,
                                         speed=speed, injection_target=injection, visual_label=label))
     return episodes
+
+
+@dataclass(frozen=True)
+class Variant:
+    tracker_mode: str = "fuse"
+    tracker_hz: int = 20
+    fast_loop_mode: str | None = None
+
+
+VARIANTS = {
+    "phase1": Variant("off", 2),
+    "phase2": Variant(),
+    **{f"phase3-{mode}": Variant(fast_loop_mode=mode)
+       for mode in ("off", "feedback_only", "lead_only", "full")},
+}
+
+
+def paired_matrix(episodes: list[Episode], variants: list[str]) -> list[Episode]:
+    if not variants or len(set(variants)) != len(variants) or any(name not in VARIANTS for name in variants):
+        raise ValueError("expected unique evaluation variants")
+    return [replace(ep, id=f"{ep.id}-{name}", variant=name) for ep in episodes for name in variants]
 
 
 def episode_matrix(stage: str, split_l4: bool = False) -> list[Episode]:

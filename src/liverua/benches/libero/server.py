@@ -8,17 +8,21 @@ Reads runtime configuration from environment variables:
   - ``RT_POLLING_MODE``       : upstream_exact or clean_fixed
   - ``RT_TRACE_PATH``         : append-only evaluation trace for a new episode
   - ``RT_TRACKER_SPEC_JSON``  : tracker mode/rate and its visual ROI source
+  - ``RT_FAST_LOOP_MODE``     : terminal approach ablation
 """
 from __future__ import annotations
 
 import argparse
 import json
 import os
+import signal
 import sys
 import time
 from pathlib import Path
 from typing import Any, TextIO
 
+import numpy as np
+from rua_harness.benches import arm as A
 from rua_harness.benches.armserver import (
     Refused,
     prepare,  # noqa: F401
@@ -26,11 +30,15 @@ from rua_harness.benches.armserver import (
 from rua_harness.benches.armserver import main as serve_main  # noqa: F401
 from rua_harness.benches.libero.server import Server as BaseLiberoServer
 
-from liverua.benches.libero.tracking_input import AgentViewInput
+from liverua.benches.libero.fast_vision import Approach, FastExecution, FastVision
+from liverua.benches.libero.tracking_input import AgentViewInput, robot_telemetry
 from liverua.events import DynamicEventManager, DynamicEventSpec
 from liverua.interruptible import POLLING_MODES, InterruptMetrics, install_interruptible_arm
 from liverua.observer import TRACKER_MODES, TRACKER_RATES, LiveObserver, TrackingMonitor
 from liverua.tracking import TargetROI
+from liverua.tracking.servo import DT, FAST_LOOP_MODES
+
+MOTION_OPS = ("goto", "arc", "push_arc", "home", "gripper", "wait")
 
 
 class _HomePreempt(Exception):
@@ -48,6 +56,7 @@ class InterruptibleLiberoServer(BaseLiberoServer):
         self.polling_mode = "upstream_exact"
         self.tracking: TrackingMonitor | None = None
         self.tracking_input: AgentViewInput | None = None
+        self.fast: FastExecution | None = None
         self.sam = None
 
     def open(
@@ -92,10 +101,17 @@ class InterruptibleLiberoServer(BaseLiberoServer):
         observer_target = os.environ.get("RT_OBSERVER_TARGET") or None
         tracker_spec = json.loads(os.environ.get("RT_TRACKER_SPEC_JSON", "{}"))
         tracker_mode = tracker_spec.get("mode", "off")
+        fast_mode = os.environ.get("RT_FAST_LOOP_MODE")
         if tracker_mode not in TRACKER_MODES:
             raise ValueError("unknown tracker mode")
+        if fast_mode is not None and fast_mode not in FAST_LOOP_MODES:
+            raise ValueError("unknown fast loop mode")
+        fast_active = fast_mode not in (None, "off")
+        fast_tracking = fast_mode is not None and tracker_mode == "fuse" and tracker_spec.get("hz") == 20
+        if fast_active and not fast_tracking:
+            raise ValueError("active fast loop requires the 20 Hz fused RGB-D tracker")
         if tracker_mode != "off":
-            self.tracking = TrackingMonitor(tracker_mode, tracker_spec.get("hz", 2))
+            self.tracking = TrackingMonitor(tracker_mode, tracker_spec.get("hz", 2), continuous_history=fast_tracking)
             if not trace_path:
                 trace_path = str((self.metrics_path.parent if self.metrics_path else Path.cwd()) / "rt_trace.jsonl")
             sam_url = tracker_spec.get("sam3_url")
@@ -108,6 +124,11 @@ class InterruptibleLiberoServer(BaseLiberoServer):
                 f"{task}:{seed}", tracker_spec.get("target") or "", tuple(bbox) if bbox else None,
                 self._locate_target if self.sam is not None else None,
             )
+        if fast_mode is not None:
+            vision = FastVision(self.tracking, self.tracking_input) if fast_tracking else None
+            self.fast = FastExecution(fast_mode, vision)
+            if not trace_path:
+                trace_path = str((self.metrics_path.parent if self.metrics_path else Path.cwd()) / "rt_trace.jsonl")
         if trace_path:
             self.trace = Path(trace_path).open("x", encoding="utf-8", buffering=1)
             self._record({"kind": "episode_start", "schema_version": 1, "task": task, "seed": seed,
@@ -117,6 +138,9 @@ class InterruptibleLiberoServer(BaseLiberoServer):
                           "observer_mode": self.observer.mode, "observer_target": observer_target,
                           **({"tracker_mode": tracker_mode, "tracker_hz": self.tracking.hz,
                               "tracker_target": tracker_spec.get("target")} if self.tracking is not None else {}),
+                          **({"fast_loop_mode": fast_mode} if fast_mode is not None else {}),
+                          **({"evaluation_variant": variant}
+                             if (variant := os.environ.get("RT_EVALUATION_VARIANT")) else {}),
                           "cohort": os.environ.get("RT_EPISODE_COHORT", ""),
                           "target": self.event_mgr.target_name,
                           "target_label": os.environ.get("RT_EVAL_TARGET_LABEL") or self.event_mgr.target_name,
@@ -133,6 +157,7 @@ class InterruptibleLiberoServer(BaseLiberoServer):
             observer_target=observer_target,
             tracking=self.tracking,
             tracking_input=self.tracking_input,
+            fast=self.fast,
         )
         return out
 
@@ -150,14 +175,107 @@ class InterruptibleLiberoServer(BaseLiberoServer):
                 return TargetROI(target, (x0, y0, x1 + 1, y1 + 1), segment.mask)
         return None
 
-    def op_tracking_box(self, step: int, target: str, xyxy: list[int]) -> dict:
+    def op_tracking_box(self, step: int, target: str, xyxy: list[int], epoch: int | None = None) -> dict:
+        if self.fast is not None and self.fast.gate.reason(epoch) is not None:
+            return {"accepted": False}
         if self.tracking_input is None or not self.tracking.tracker.needs_reacquire or step != self.sim.steps:
             return {"accepted": False}
         try:
             box = TargetROI(target, tuple(xyxy))
         except (ValueError, TypeError) as exc:
             raise Refused(str(exc)) from None
-        return {"accepted": self.tracking_input.offer_box(step, box)}
+        adapter = self.fast.vision if self.fast is not None and self.fast.vision is not None else self.tracking_input
+        return {"accepted": adapter.offer_box(step, box)}
+
+    def handle(self, op: str, args: dict) -> dict:
+        fast = self.fast
+        if fast is not None and fast.service_stop():
+            self._record_human_stop()
+        if fast is None or op not in MOTION_OPS:
+            return super().handle(op, args)
+        if fast.halted:
+            return self._stale_reply("human_stop")
+        args = dict(args)
+        epoch, seq = args.pop("epoch", None), args.pop("seq", None)
+        if not fast.gate.accept(epoch, seq):
+            return self._stale_reply()
+        fast.command_epoch = epoch
+        reply = super().handle(op, args)
+        if fast.gate.reason(epoch) is not None and not reply.get("result", {}).get("preempted"):
+            return self._stale_reply(fast.gate.reason(epoch))
+        return reply
+
+    def _stale_reply(self, reason: str = "stale_epoch") -> dict:
+        return self._reply({"moved": True, "reached": False, "preempted": True,
+                            "preempt_reason": reason, "steps": 0, "planned_steps": 0, "settled": 0})
+
+    def op_fast_epoch(self) -> dict:
+        if self.fast is None:
+            raise Refused("fast loop evaluation is disabled")
+        return {"epoch": self.fast.gate.epoch, "halted": self.fast.halted}
+
+    def op_fast_stop(self) -> dict:
+        if self.fast is None:
+            raise Refused("fast loop evaluation is disabled")
+        self.fast.stop("human_stop", clear_target=True)
+        self._record_human_stop()
+        return self.op_fast_epoch()
+
+    def _record_human_stop(self) -> None:
+        if self.trace is not None:
+            self._record({"kind": "preempt", "sim_step": int(self.sim.steps),
+                          "monotonic_s": time.monotonic(), "primitive_id": self.fast.primitive_id,
+                          "reason": "human_stop", "epoch": self.fast.gate.epoch})
+
+    def request_fast_stop(self, signum, frame) -> None:
+        if self.fast is not None:
+            self.fast.request_stop()
+
+    def _check_servo_pose(self, site: np.ndarray) -> bool:
+        tool = site.copy()
+        tool[:3, :3] = tool[:3, :3] @ self.site_to_tool
+        try:
+            reach = self._check(tool)
+        except (Refused, ValueError, RuntimeError, np.linalg.LinAlgError):
+            return False
+        return bool(reach.get("ok") and reach.get("limit_margin", 0.) > 0.)
+
+    def op_goto(self, pose, grip=None, dry_run=False, check=True, speed=None, terminal_target=None) -> dict:
+        robot = self.robot
+        fast = self.fast
+        if fast is None or not isinstance(terminal_target, str) or not terminal_target or dry_run or grip is not None:
+            return super().op_goto(pose, grip, dry_run, check, speed)
+        # Scope the annotation to the main checked path. Recovery moves must not inherit it.
+        follow = robot.follow
+        approach = Approach(terminal_target, A.ARM_SPEED if speed is None else float(speed), self._check_servo_pose)
+
+        def terminal_follow(path, start, guard=True, strain=True):
+            fast.approach = approach if guard and strain else None
+            try:
+                return follow(path, start, guard=guard, strain=strain)
+            finally:
+                fast.approach = None
+
+        robot.follow = terminal_follow
+        try:
+            return super().op_goto(pose, grip, dry_run, True, speed)
+        finally:
+            robot.follow = follow
+
+    def op_gripper(self, opening) -> dict:
+        closing = self.fast is not None and float(opening) <= 0.05 and self.robot.level() < 0.9
+        start_step = int(self.sim.steps)
+        reply = super().op_gripper(opening)
+        if closing and self.trace is not None and self.fast.gate.reason(self.fast.command_epoch) is None:
+            robot = robot_telemetry(self.robot, A.FINGERS_STILL)
+            close_s = (int(self.sim.steps) - start_step) * DT
+            if close_s > 0 and not robot.gripper_transition:
+                self.fast.close_s = close_s
+            self._record({"kind": "grasp", "sim_step": int(self.sim.steps), "close_step": start_step,
+                          "monotonic_s": time.monotonic(), "primitive_id": self.fast.primitive_id,
+                          "holding": robot.holding and not robot.gripper_transition, "close_s": close_s,
+                          "tcp_xyz": robot.tcp_xyz, "epoch": self.fast.command_epoch})
+        return reply
 
     def op_home(self) -> dict:
         if self.tracking is None or self.tracking.mode != "fuse":
@@ -179,6 +297,11 @@ class InterruptibleLiberoServer(BaseLiberoServer):
             self.robot.follow = follow
 
     def _record(self, payload: dict[str, Any]) -> None:
+        if self.fast is not None and payload["kind"] == "moving_sample":
+            # Evaluation-only stream. The command path only sees sensor packets.
+            truth = self.event_mgr.target_world_pos()
+            if truth is not None:
+                payload = {**payload, "reference_xyz": (self.sim.to_start @ np.r_[truth, 1.])[:3].tolist()}
         self.trace.write(json.dumps(payload, allow_nan=False) + "\n")
 
     def _dump_metrics(self, status: dict, events: dict) -> None:
@@ -193,6 +316,8 @@ class InterruptibleLiberoServer(BaseLiberoServer):
             payload["polling_mode"] = self.polling_mode
         if self.tracking is not None:
             payload.update(tracker_mode=self.tracking.mode, tracker_hz=self.tracking.hz)
+        if self.fast is not None:
+            payload["fast_loop_mode"] = self.fast.mode
         self.metrics_path.parent.mkdir(parents=True, exist_ok=True)
         self.metrics_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
@@ -208,6 +333,9 @@ class InterruptibleLiberoServer(BaseLiberoServer):
         except Exception as exc:
             print(f"[liverua.libero.server] warning dumping metrics: {exc}", file=sys.stderr)
         finally:
+            if self.fast is not None:
+                self.fast.close()
+            self.fast = None
             if self.trace is not None:
                 self.trace.close()
                 self.trace = None
@@ -219,13 +347,16 @@ class InterruptibleLiberoServer(BaseLiberoServer):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0], allow_abbrev=False)
     parser.add_argument("--polling-mode", choices=POLLING_MODES)
     parser.add_argument("--tracker-mode", choices=TRACKER_MODES)
     parser.add_argument("--tracker-hz", choices=TRACKER_RATES, type=int)
+    parser.add_argument("--fast-loop-mode", choices=FAST_LOOP_MODES)
     args, remaining = parser.parse_known_args()
     if args.polling_mode is not None:
         os.environ["RT_POLLING_MODE"] = args.polling_mode
+    if args.fast_loop_mode is not None:
+        os.environ["RT_FAST_LOOP_MODE"] = args.fast_loop_mode
     if args.tracker_mode is not None or args.tracker_hz is not None:
         tracker_spec = json.loads(os.environ.get("RT_TRACKER_SPEC_JSON", "{}"))
         if args.tracker_mode is not None:
@@ -233,4 +364,7 @@ if __name__ == "__main__":
         if args.tracker_hz is not None:
             tracker_spec["hz"] = args.tracker_hz
         os.environ["RT_TRACKER_SPEC_JSON"] = json.dumps(tracker_spec)
-    serve_main(remaining, InterruptibleLiberoServer())
+    server = InterruptibleLiberoServer()
+    if os.environ.get("RT_FAST_LOOP_MODE") is not None:
+        signal.signal(signal.SIGUSR1, server.request_fast_stop)
+    serve_main(remaining, server)

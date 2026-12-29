@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
@@ -130,6 +130,62 @@ def _map_target(row: dict, aliases: dict[str, str]) -> dict:
     return {**row, "target": aliases[target]} if target in aliases else row
 
 
+def _fast_loop_score(rows: list[dict], start: dict, dt: float) -> dict:
+    ticks = [row for row in rows if row["kind"] == "servo_tick"]
+    refs = {row["sim_step"]: np.asarray(row["reference_xyz"][:2])
+            for row in rows if row["kind"] == "moving_sample" and "reference_xyz" in row}
+    close_steps = defaultdict(list)
+    for row in rows:
+        if row["kind"] == "grasp" and "close_step" in row:
+            close_steps[row.get("primitive_id")].append((row["close_step"], row["sim_step"]))
+    tracker_positions = {
+        (row.get("target"), row.get("sample_step", row["sim_step"])): row["p_world"]
+        for row in rows if row["kind"] == "tracker_tick" and row.get("age_s") == 0 and row.get("p_world") is not None
+    }
+    estimate_errors, tcp_errors, intercept_errors, velocity_errors = [], [], [], []
+    scored_velocity_steps = set()
+    for row in ticks:
+        step = row["control_step"]
+        target = row.get("target")
+        if target != start.get("target_label"):
+            continue
+        age = row.get("age_s")
+        seen_step = row.get("observation_step")
+        estimate = row.get("estimate_xyz")
+        if seen_step is None:
+            seen_step = step
+            estimate = tracker_positions.get((target, seen_step))
+        velocity = row.get("velocity_xyz")
+        if (velocity is not None and age is not None and 0 <= age <= 0.100000001
+                and seen_step not in scored_velocity_steps and seen_step in refs and seen_step - 1 in refs):
+            reference = (refs[seen_step] - refs[seen_step - 1]) / dt
+            velocity_errors.append(float(np.linalg.norm(np.asarray(velocity[:2]) - reference)))
+            scored_velocity_steps.add(seen_step)
+        closes = [pair for pair in close_steps[row["primitive_id"]] if 0 < (pair[0] - step) * dt <= 0.100000001]
+        if not closes:
+            continue
+        _, contact = min(closes)
+        if step in refs and row.get("tcp_xyz") is not None:
+            tcp_errors.append(float(np.linalg.norm(np.asarray(row["tcp_xyz"][:2]) - refs[step])))
+        if seen_step in refs and estimate is not None and (age is None or age <= 0.100000001):
+            estimate_errors.append(float(np.linalg.norm(np.asarray(estimate[:2]) - refs[seen_step])))
+        if contact in refs and row.get("intercept_xy_m") is not None:
+            intercept_errors.append(float(np.linalg.norm(np.asarray(row["intercept_xy_m"]) - refs[contact])))
+    return {
+        "terminal_approaches": sum(row["kind"] == "terminal_approach" for row in rows),
+        "engaged_approaches": len({row["primitive_id"] for row in rows if row["kind"] == "servo_engage"}),
+        "fallback_reasons": dict(Counter(row["reason"] for row in rows if row["kind"] == "servo_fallback")),
+        "overruns": sum(row["overrun"] for row in ticks),
+        "ticks": len(ticks),
+        "added_ms": [row["added_ms"] for row in ticks],
+        "control_ms": [row["control_ms"] for row in ticks],
+        "pregrasp_estimate_xy_m": estimate_errors,
+        "pregrasp_tcp_xy_m": tcp_errors,
+        "pregrasp_intercept_xy_m": intercept_errors,
+        "velocity_error_m_s": velocity_errors,
+    }
+
+
 def score_episode(directory: Path) -> dict[str, Any]:
     events = read_jsonl(directory / "events.jsonl")
     rows = read_jsonl(directory / "rt_trace.jsonl")
@@ -141,7 +197,7 @@ def score_episode(directory: Path) -> dict[str, Any]:
     if result.get("end") in ("error", "gateway_error") or verdict.get("failure"):
         raise ValueError("result.json identifies an infrastructure failure")
     if any(key in result and result[key] != start.get(key)
-           for key in ("task", "seed", "polling_mode", "tracker_mode", "tracker_hz")):
+           for key in ("task", "seed", "polling_mode", "tracker_mode", "tracker_hz", "fast_loop_mode", "evaluation_variant")):
         raise ValueError("result.json and evaluation trace describe different episodes")
     dt = start["control_dt_s"]
     if not math.isfinite(dt) or dt <= 0:
@@ -246,6 +302,9 @@ def score_episode(directory: Path) -> dict[str, Any]:
         "initial_goal_switch_satisfied": goal_switch["goal_switch_success"] if goal_switch is not None else None,
         "goal_switch_verdict_error": end["goal_switch"].get("error") if goal_switch is not None else None,
         "planner_turns": result.get("turns"), "wall_seconds": result.get("seconds"),
+        **({"fast_loop_mode": start["fast_loop_mode"], "fast_loop": _fast_loop_score(rows, start, dt)}
+           if "fast_loop_mode" in start else {}),
+        **({"evaluation_variant": start["evaluation_variant"]} if "evaluation_variant" in start else {}),
     }
 
 
@@ -269,6 +328,7 @@ def summarize(episodes: list[dict]) -> dict:
         return sum(ep[field] for ep in episodes)
     n = len(episodes)
     positive = sum(ep["gt_events"] > 0 for ep in episodes)
+    fast = [ep["fast_loop"] for ep in episodes if "fast_loop" in ep]
     return {
         "episodes": n,
         "clean_tick_fpr": rate(counts("false_stop_ticks"), counts("clean_ticks")),
@@ -298,14 +358,38 @@ def summarize(episodes: list[dict]) -> dict:
         "unmatched_detections": counts("unmatched_detections"),
         "unconfirmed_early_stops": counts("unconfirmed_early_stops"),
         "planner_turns": percentiles(ep["planner_turns"] for ep in episodes),
+        **({"fast_loop": summarize_fast_loop(fast)} if fast else {}),
     }
 
 
 def group_episodes(episodes: list[dict], fields: tuple[str, ...]) -> dict[tuple, list[dict]]:
     groups: dict[tuple, list[dict]] = defaultdict(list)
     for ep in episodes:
-        groups[tuple(ep[key] for key in fields)].append(ep)
+        groups[tuple(ep.get(key) for key in fields)].append(ep)
     return groups
+
+
+def summarize_fast_loop(episodes: list[dict]) -> dict:
+    reasons = Counter()
+    for ep in episodes:
+        reasons.update(ep["fallback_reasons"])
+    results = {
+        "engagement_rate": rate(sum(ep["engaged_approaches"] for ep in episodes),
+                                sum(ep["terminal_approaches"] for ep in episodes)),
+        "fallback_reasons": dict(reasons),
+        "overrun_rate": rate(sum(ep["overruns"] for ep in episodes), sum(ep["ticks"] for ep in episodes)),
+    }
+    for field in ("added_ms", "control_ms", "pregrasp_estimate_xy_m", "pregrasp_tcp_xy_m",
+                  "pregrasp_intercept_xy_m", "velocity_error_m_s"):
+        values = [sample for ep in episodes for sample in ep[field]]
+        results[field] = {**percentiles(values), "p95": float(np.percentile(values, 95)) if values else None}
+    return results
+
+
+def score_groups(episodes: list[dict]) -> list[dict]:
+    extra = tuple(field for field in ("evaluation_variant", "fast_loop_mode") if any(field in ep for ep in episodes))
+    fields = GROUP_FIELDS + extra
+    return [{**dict(zip(fields, key)), **summarize(items)} for key, items in group_episodes(episodes, fields).items()]
 
 
 def _paired_rate_counts(ep: dict) -> np.ndarray:
@@ -408,13 +492,16 @@ def markdown(groups: list[dict]) -> str:
     def label(value):
         return str(value).replace("|", r"\|") if value is not None and value != "" else "—"
 
-    header = ("| Scenario | m/s | Polling | Observer | Tracker | Hz | Perception | Cohort | Episodes | Clean-tick FPR | "
+    extra = [field for field in ("evaluation_variant", "fast_loop_mode") if any(field in group for group in groups)]
+    extra_header = "".join(f"{field.replace('_', ' ').title()} | " for field in extra)
+    header = ("| Scenario | m/s | Polling | Observer | Tracker | Hz | Perception | Cohort | " + extra_header
+              + "Episodes | Clean-tick FPR | "
               "Clean-episode FPR | First-event Recall | GT coverage | Early coverage | Lead p50/p90 s (n) | "
               "Detection p50/p90 s (n) | Intervention p50/p90 s (n) | Tracker valid | "
               "Tracker tick FPR | Tracker episode FPR | Tracker Recall | Task SR |")
     rows = [header, "|" + " --- |" * (header.count("|") - 1)]
     for group in groups:
-        row = [label(group[key]) for key in GROUP_FIELDS] + [str(group["episodes"])]
+        row = [label(group[key]) for key in (*GROUP_FIELDS, *extra)] + [str(group["episodes"])]
         row.extend(fraction(group[key]) for key in ("clean_tick_fpr", "clean_episode_fpr", "first_event_recall",
                                                     "trigger_coverage", "early_detection_coverage"))
         row.extend(quantiles(group[key]) for key in ("early_lead_s", "detection_delay_s", "intervention_delay_s"))
@@ -422,6 +509,22 @@ def markdown(groups: list[dict]) -> str:
                                                     "tracker_clean_episode_fpr", "tracker_first_event_recall"))
         row.append(fraction(group["task_sr"]))
         rows.append("| " + " | ".join(row) + " |")
+    if any("fast_loop" in group for group in groups):
+        rows.extend(["", "| Variant | Scenario | m/s | Engaged approaches | Fallbacks | Added p95 ms | "
+                     "20 Hz overruns | Pre-grasp estimate p90 mm | Pre-grasp TCP p90 mm |",
+                     "| --- | --- | --- | --- | --- | --- | --- | --- | --- |"])
+        for group in groups:
+            if fast := group.get("fast_loop"):
+                def metric(field, quantile, scale):
+                    value = fast[field][quantile]
+                    return f"{value * scale:.3f}" if value is not None else "N/A"
+
+                row = [label(group.get("evaluation_variant") or group.get("fast_loop_mode")),
+                       label(group["scenario"]), label(group["speed_m_s"]), fraction(fast["engagement_rate"]),
+                       ", ".join(f"{why} ({n})" for why, n in sorted(fast["fallback_reasons"].items())) or "—",
+                       metric("added_ms", "p95", 1), fraction(fast["overrun_rate"]),
+                       metric("pregrasp_estimate_xy_m", "p90", 1000), metric("pregrasp_tcp_xy_m", "p90", 1000)]
+                rows.append("| " + " | ".join(row) + " |")
     return "\n".join(rows) + "\n"
 
 
@@ -436,11 +539,18 @@ def main() -> None:
         parser.error("score outputs must be new files")
     try:
         episodes = load_episodes(args.paths)
-        groups = [{**dict(zip(GROUP_FIELDS, key)), **summarize(items)}
-                  for key, items in group_episodes(episodes, GROUP_FIELDS).items()]
+        groups = score_groups(episodes)
         report = {"schema_version": 1, "match_window_s": WINDOW_S, "groups": groups, "episodes": episodes}
         if args.baseline:
-            report["paired"] = paired_comparison(episodes, load_episodes(args.baseline))
+            baseline = load_episodes(args.baseline)
+            if any(ep.get("evaluation_variant") or ep.get("fast_loop_mode") is not None for ep in episodes):
+                report["paired"] = [
+                    {**row, "evaluation_variant": variant, "fast_loop_mode": mode}
+                    for (variant, mode), group in group_episodes(episodes, ("evaluation_variant", "fast_loop_mode")).items()
+                    for row in paired_comparison(group, baseline)
+                ]
+            else:
+                report["paired"] = paired_comparison(episodes, baseline)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         parser.error(str(exc))
     args.out.mkdir(parents=True, exist_ok=True)

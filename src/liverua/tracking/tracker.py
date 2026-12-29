@@ -31,6 +31,7 @@ class TrackerConfig:
     max_search_px: int = 64
     depth_tolerance_m: float = 0.025
     centre_tolerance_m: float = 0.012
+    continuous_history: bool = False
 
     def __post_init__(self):
         if not (3 <= self.min_features <= self.max_features and self.max_search_px >= 4):
@@ -235,7 +236,8 @@ class RGBDTracker:
             self._episode, self._primitive, self._stamp = frame.episode_id, -1, -1.0
         if frame.sim_time_s <= self._stamp or frame.primitive_id < self._primitive:
             return None
-        if frame.primitive_id != self._primitive or frame.robot.holding or frame.robot.gripper_transition:
+        if ((frame.primitive_id != self._primitive and not self.config.continuous_history)
+                or frame.robot.holding or frame.robot.gripper_transition):
             self._history.clear()
         self._primitive, self._stamp = frame.primitive_id, frame.sim_time_s
         while self._history and self._stamp - self._history[0].sim_time_s > self.config.history_s + 1e-9:

@@ -188,6 +188,37 @@ def test_manifest_atomic_commit_and_resume(colab, tmp_path):
         colab.manifest.Manifest(root, {**config, "perception_backend": "sam3"})
 
 
+def test_paired_phase3_manifest_recovers_each_variant(colab, tmp_path):
+    cfg = colab.cfg
+    names = list(cfg.VARIANTS)
+    matrix = cfg.tracker_matrix({"cohort": "seen", "seeds": [0], "tasks": {
+        "libero_spatial_t0": {"injection_target": "sim_bowl", "visual_label": "black bowl"},
+    }})
+    paired = cfg.paired_matrix(matrix, names)
+    assert len(paired) == 24 and len({ep.id for ep in paired}) == 24
+    assert all(retrieved.flags() == original.flags()
+               for retrieved, original in zip(paired[::len(names)], matrix))
+    config = {"perception_backend": "fallback", "polling_mode": "clean_fixed",
+              "variants": {name: asdict(value) for name, value in cfg.VARIANTS.items()}}
+    root = tmp_path / "drive"
+    manifest = colab.manifest.Manifest(root, config)
+    for name in names:
+        record = static_artifacts(colab, tmp_path / "local" / name)
+        trace = record / "rt_trace.jsonl"
+        rows = colab.manifest.read_jsonl(trace)
+        rows[0]["evaluation_variant"] = name
+        variant = cfg.VARIANTS[name]
+        if variant.tracker_mode != "off":
+            rows[0].update(tracker_mode=variant.tracker_mode, tracker_hz=variant.tracker_hz)
+        if variant.fast_loop_mode is not None:
+            rows[0]["fast_loop_mode"] = variant.fast_loop_mode
+        trace.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        spec = cfg.Episode(name, "", "task", 0, "static", "none", variant=name).spec()
+        assert manifest.begin(name, spec) == 1
+        manifest.commit(name, record, spec, 5.1, {})
+        assert colab.manifest.Manifest(root, config).recover(name, spec)
+
+
 def test_manifest_retries_incomplete_and_quarantines_corruption(colab, tmp_path):
     config = {"perception_backend": "fallback", "polling_mode": "clean_fixed"}
     record = static_artifacts(colab, tmp_path / "local")

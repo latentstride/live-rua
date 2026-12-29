@@ -62,9 +62,17 @@ def validate_episode(directory: Path, spec: dict, config: dict) -> dict:
     expected = {"task": spec["task"], "seed": spec["seed"], "scenario": spec["scenario"],
                 "observer_mode": spec["observer"], "cohort": spec["cohort"], "speed_m_s": spec["speed"],
                 "polling_mode": config["polling_mode"], "perception_backend": config["perception_backend"]}
-    if config.get("tracker_mode", "off") != "off":
-        expected.update(tracker_mode=config["tracker_mode"], tracker_hz=config["tracker_hz"])
-    if any(score[key] != value for key, value in expected.items()):
+    settings = config
+    if variant := spec.get("variant"):
+        settings = config["variants"][variant]
+        expected["evaluation_variant"] = variant
+    if settings.get("tracker_mode", "off") != "off":
+        expected.update(tracker_mode=settings["tracker_mode"], tracker_hz=settings["tracker_hz"])
+    elif variant:
+        expected.update(tracker_mode="off", tracker_hz=None)
+    if settings.get("fast_loop_mode") is not None:
+        expected["fast_loop_mode"] = settings["fast_loop_mode"]
+    if any(score.get(key) != value for key, value in expected.items()):
         raise ValueError("episode artifacts do not match the requested configuration")
     if spec["scenario"] in ("moving_target", "sudden_shift") and not score["injection_bound"]:
         raise ValueError("could not bind the injection object")

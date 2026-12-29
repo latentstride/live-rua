@@ -108,6 +108,40 @@ def test_runtime_moving_drift_label_cannot_set_offline_onset(tmp_path):
     assert result["first_event_step"] == 10
 
 
+def test_fast_loop_scores_phase3_events_and_time_aligned_errors(tmp_path):
+    target = "black bowl"
+
+    def ref(step):
+        return {**motion(step, 0.04), "reference_xyz": (step * 0.002, 0., 0.08)}
+
+    active = [row("terminal_approach", 4, primitive_id=1), row("servo_engage", 6, primitive_id=1),
+              row("grasp", 13, primitive_id=1, close_step=10),
+              row("terminal_approach", 14, primitive_id=2),
+              row("servo_fallback", 15, primitive_id=2, reason="stale_observation")]
+    ticks = [row("servo_tick", step + 1, primitive_id=1, target=target, control_step=step,
+                 added_ms=2 + 0.2 * step, control_ms=11 if step < 9 else 51, overrun=step == 9,
+                 observation_step=step - 1, tcp_xyz=(step * 0.002 + 0.005, 0., 0.08),
+                 estimate_xyz=((step - 1) * 0.002 + 0.003, 0., 0.08), age_s=0.05,
+                 intercept_xy_m=(0.025, 0.), velocity_xyz=(0.04, 0., 0.)) for step in (7, 8, 9)]
+    record = episode(tmp_path, samples=[*(ref(step) for step in range(4, 14)), *active, *ticks])
+    trace = record / "rt_trace.jsonl"
+    rows = scorer.read_jsonl(trace)
+    rows[0].update(fast_loop_mode="full", evaluation_variant="phase3-full")
+    trace.write_text("".join(json.dumps(item) + "\n" for item in rows))
+    scored = scorer.score_episode(record)
+    groups = scorer.score_groups([scored])
+    group = groups[0]["fast_loop"]
+    assert group["engagement_rate"] == scorer.rate(1, 2)
+    assert group["fallback_reasons"] == {"stale_observation": 1}
+    assert group["overrun_rate"] == scorer.rate(1, 3)
+    assert group["added_ms"]["p95"] == pytest.approx(3.78)
+    assert group["pregrasp_estimate_xy_m"]["p90"] == pytest.approx(0.003)
+    assert group["pregrasp_tcp_xy_m"]["p90"] == pytest.approx(0.005)
+    assert group["pregrasp_intercept_xy_m"]["p90"] == pytest.approx(0.001)
+    assert group["velocity_error_m_s"]["p90"] == pytest.approx(0.)
+    assert "phase3-full" in scorer.markdown(groups)
+
+
 def test_stop_before_threshold_without_a_counterfactual_is_reported(tmp_path):
     rows = [motion(7, 0.031), action(7), action(7, kind="preempt")]
     result = scorer.score_episode(episode(tmp_path, samples=rows))
