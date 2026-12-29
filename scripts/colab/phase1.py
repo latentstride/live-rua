@@ -30,6 +30,7 @@ from liverua.eval.scorer import (
     read_jsonl,
     summarize,
 )
+from liverua.observer import TRACKER_MODES, TRACKER_RATES
 
 SOURCE = Path(__file__).resolve().parents[2]
 
@@ -40,6 +41,9 @@ def get_args() -> argparse.Namespace:
     parser.add_argument("--source-id", required=True, help="Git commit from the checked-out source archive")
     parser.add_argument("--gpu", choices=("auto", "a100_80g", "a100_40g", "l4_24g"), default="auto")
     parser.add_argument("--polling-mode", choices=("upstream_exact", "clean_fixed"), default="upstream_exact")
+    parser.add_argument("--tracker-mode", choices=TRACKER_MODES, default="off")
+    parser.add_argument("--tracker-hz", type=int, choices=TRACKER_RATES, default=2)
+    parser.add_argument("--tracker-cases", type=Path, help="Pre-registered paired evaluation matrix")
     parser.add_argument("--stage", choices=("smoke", "short", "all"), default="all")
     parser.add_argument("--backend", choices=("sam3", "fallback"), default="sam3")
     parser.add_argument("--fallback-on-denied", action="store_true")
@@ -119,7 +123,7 @@ def start_service(sv: Supervisor, name: str, command: list[str], url: str, expec
 
 
 def execute_episode(sv: Supervisor, ep: cfg.Episode, manifest: Manifest, work: Path, backend: str) -> None:
-    spec = asdict(ep)
+    spec = ep.spec()
     attempt = manifest.begin(ep.id, spec)
     stage = work / "results" / manifest.root.name / ep.id / f"attempt-{attempt}-{uuid.uuid4().hex[:8]}"
     stage.mkdir(parents=True)
@@ -130,6 +134,10 @@ def execute_episode(sv: Supervisor, ep: cfg.Episode, manifest: Manifest, work: P
                "--observer-api-base", cfg.MONITOR_URL, "--observer-model", cfg.ADAPTER_ID,
                "--polling-mode", manifest.config["polling_mode"], "--monitor-interval", "10",
                "--perception-backend", backend, "--record-eval", "--max-turns", "25", "--budget-s", "240"]
+    tracker_mode = manifest.config.get("tracker_mode", "off")
+    if tracker_mode != "off":
+        command += ["--tracker-mode", tracker_mode, "--tracker-hz", str(manifest.config["tracker_hz"]),
+                    "--tracker-target", ep.visual_label or cfg.TARGET_LABELS[ep.task]]
     phase = f"episode-{ep.id}"
     sv.enter_phase(phase)
     started = time.monotonic()
@@ -154,7 +162,7 @@ def execute_episode(sv: Supervisor, ep: cfg.Episode, manifest: Manifest, work: P
 
 def smoke_checks(manifest: Manifest, split: bool) -> dict:
     smoke = cfg.episode_matrix("smoke", split)
-    ready = all(manifest.recover(ep.id, asdict(ep)) for ep in smoke)
+    ready = all(manifest.recover(ep.id, ep.spec()) for ep in smoke)
     if not ready:
         return {"artifact_gate": False}
     paths = [manifest.root / "episodes" / ep.id for ep in smoke]
@@ -184,16 +192,21 @@ def save_report(manifest: Manifest, attempts: Path, split: bool) -> None:
     write_json(attempts / "score.json", {"schema_version": 1, "match_window_s": WINDOW_S,
                                        "groups": groups, "episodes": episodes})
     (attempts / "score.md").write_text(markdown(groups), encoding="utf-8")
-    short = [row for row in episodes if row["cohort"] == "short" and row["scenario"] == "human_distractor"]
-    checks = smoke_checks(manifest, split)
-    checks["short_distractor_no_false_stops"] = len(short) == 4 and all(
-        row["distractors"] > 0 and not row["false_stop_episode"] for row in short
-    )
+    if manifest.config.get("tracker_cases"):
+        checks = {"artifact_gate": len(episodes) == len(manifest.data["episodes"])}
+    else:
+        checks = smoke_checks(manifest, split)
+        short = [row for row in episodes if row["cohort"] == "short" and row["scenario"] == "human_distractor"]
+        checks["short_distractor_no_false_stops"] = len(short) == 4 and all(
+            row["distractors"] > 0 and not row["false_stop_episode"] for row in short
+        )
     write_json(attempts / "gate_checks.json", checks)
 
 
 def main() -> None:
     args = get_args()
+    cases = load_json(args.tracker_cases) if args.tracker_cases is not None else None
+    case_episodes = cfg.tracker_matrix(cases) if cases is not None else None
     if not math.isfinite(args.max_wall_minutes) or args.max_wall_minutes <= 0:
         raise ValueError("--max-wall-minutes must be positive")
     elapsed = max(0.0, time.time() - args.started_at_unix) if args.started_at_unix else 0.0
@@ -212,7 +225,9 @@ def main() -> None:
         raise ValueError("L4 needs a qualified prequantized W4 planner directory")
     if args.monitor_quant_dir and not args.l4_full:
         raise ValueError("the merged W4 monitor is only enabled in the L4 full-loop preset")
-    episodes = cfg.episode_matrix(args.stage, split)
+    if cases is not None and split:
+        raise ValueError("the Phase 2 matrix needs a joint planner and monitor")
+    episodes = case_episodes if case_episodes is not None else cfg.episode_matrix(args.stage, split)
     work, drive = args.work_root.resolve(), args.drive_root.resolve()
     if not drive.is_dir():
         raise ValueError("mount the project Drive before running Phase 1")
@@ -226,6 +241,8 @@ def main() -> None:
     drive_run = drive / "results" / run_id
     metadata = {
         "source_id": args.source_id, "polling_mode": args.polling_mode, "perception_backend": backend,
+        **({"tracker_mode": args.tracker_mode, "tracker_hz": args.tracker_hz} if args.tracker_mode != "off" else {}),
+        **({"tracker_cases": cases} if cases is not None else {}),
         "gpu": {key: value for key, value in asdict(gpu).items() if key != "uuid"},
         "topology": "split_l4" if split else "joint",
         "pins": {"fast_rua": cfg.FASTRUA, "libero_pro": cfg.LIBERO_PRO, "libero": cfg.LIBERO,
@@ -240,10 +257,10 @@ def main() -> None:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         manifest = Manifest(drive_run, metadata)
         for ep in episodes:
-            manifest.entry(ep.id, asdict(ep))
+            manifest.entry(ep.id, ep.spec())
         manifest.save()
-        pending = [ep for ep in episodes if not manifest.recover(ep.id, asdict(ep))]
-        if args.stage == "short" and not all(smoke_checks(manifest, False).values()):
+        pending = [ep for ep in episodes if not manifest.recover(ep.id, ep.spec())]
+        if cases is None and args.stage == "short" and not all(smoke_checks(manifest, False).values()):
             raise RuntimeError("the smoke gates must pass on this run ID before expanding to the short matrix")
         session = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-" + uuid.uuid4().hex[:8]
         logs = work / "logs" / run_id / session
@@ -285,7 +302,7 @@ def supervise_run(args, work, gpu, env, logs, session_drive, deadline, manifest,
                 if not split:
                     start_service(sv, "monitor", vllm_command(work, "monitor", gpu, monitor), cfg.MONITOR_URL + "/models", cfg.ADAPTER_ID)
                 probe(sv, "probe-models", [policy, model_probe, "planner" if split else "joint", str(preflight)], 200)
-                checked_smoke = args.stage == "short"
+                checked_smoke = args.stage == "short" or args.tracker_cases is not None
                 for ep in pending:
                     if ep.cohort == "short" and not checked_smoke:
                         checks = smoke_checks(manifest, False)

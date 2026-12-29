@@ -62,6 +62,8 @@ def validate_episode(directory: Path, spec: dict, config: dict) -> dict:
     expected = {"task": spec["task"], "seed": spec["seed"], "scenario": spec["scenario"],
                 "observer_mode": spec["observer"], "cohort": spec["cohort"], "speed_m_s": spec["speed"],
                 "polling_mode": config["polling_mode"], "perception_backend": config["perception_backend"]}
+    if config.get("tracker_mode", "off") != "off":
+        expected.update(tracker_mode=config["tracker_mode"], tracker_hz=config["tracker_hz"])
     if any(score[key] != value for key, value in expected.items()):
         raise ValueError("episode artifacts do not match the requested configuration")
     if spec["scenario"] in ("moving_target", "sudden_shift") and not score["injection_bound"]:

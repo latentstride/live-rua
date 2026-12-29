@@ -30,6 +30,12 @@ from typing import Any
 
 from PIL import Image
 
+from liverua.tracking import DriftDetector, DriftEvent, DriftTick, RGBDFrame, RGBDTracker, TrackObservation
+
+TRACKER_MODES = ("off", "shadow", "fuse")
+TRACKER_RATES = (2, 20)
+VISUAL_DRIFT_REASONS = ("object_moved", "vcd_visual_change")
+
 NAIVE_JOYAI_SYSTEM_PROMPT = """You are a real-time video streaming assistant observing a continuous camera feed frame by frame. The last frame represents the current moment.
 ## Action Format
 At every inference step you MUST choose exactly one of the following three actions:
@@ -87,6 +93,54 @@ class ObserverDecision:
     guidance: str = ""
     raw_text: str = ""
     latency_ms: float = 0.0
+    guidance_data: dict[str, Any] | None = None
+
+
+class TrackingMonitor:
+    """Run the visual estimator and route a confirmation into the existing decision API."""
+
+    def __init__(self, mode: str, hz: int = 2):
+        if mode not in TRACKER_MODES[1:] or hz not in TRACKER_RATES:
+            raise ValueError("expected an active tracker mode and a supported sampling rate")
+        self.mode, self.hz = mode, hz
+        self.tracker = RGBDTracker()
+        self.detector = DriftDetector()
+
+    def sample(self, frame: RGBDFrame) -> tuple[TrackObservation, DriftTick] | None:
+        observation = self.tracker.update(frame)
+        if observation is None:
+            return None
+        drift = self.detector.update(observation, frame.robot)
+        return (observation, drift) if drift is not None else None
+
+    def pause(self) -> None:
+        self.detector.pause()
+        self.tracker.clear_position_window()
+
+    def uses_monitor_preempt(self, monitor: ObserverDecision) -> bool:
+        return monitor.action == "PREEMPT" and (
+            self.mode != "fuse" or monitor.reason not in VISUAL_DRIFT_REASONS
+        )
+
+    def arbitrate(self, monitor: ObserverDecision, visual: DriftEvent | None) -> ObserverDecision:
+        if self.mode != "fuse" or self.uses_monitor_preempt(monitor):
+            return monitor
+        if visual is None:
+            return ObserverDecision("SILENT") if monitor.action == "PREEMPT" else monitor
+        data = {
+            "source": "rgbd_tracker",
+            "target": visual.target,
+            "coordinate_frame": "robot_base",
+            "delta_xy_m": [round(value, 5) for value in visual.delta_xy_m],
+            "direction_xy": [round(value, 5) for value in visual.direction_xy],
+            "displacement_m": round(visual.displacement_m, 5),
+            "confidence": round(visual.confidence, 4),
+        }
+        return ObserverDecision(
+            "PREEMPT", reason="object_moved", speech=monitor.speech,
+            guidance="Re-localize the target in the fresh view and replan the grasp. " + json.dumps(data),
+            raw_text="[PREEMPT:object_moved]", guidance_data=data,
+        )
 
 
 def format_tick_prompt(

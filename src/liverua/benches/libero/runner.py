@@ -7,7 +7,8 @@ import os
 from pathlib import Path
 from typing import Any
 
-from liverua.interruptible import POLLING_MODES
+from liverua.interruptible import ORACLE_MODES, POLLING_MODES
+from liverua.observer import TRACKER_MODES, TRACKER_RATES
 
 
 def parse_args() -> argparse.Namespace:
@@ -54,10 +55,22 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--polling-mode", choices=POLLING_MODES, default="upstream_exact")
     p.add_argument("--observer-target", help="Pre-registered visual target identity for offline scoring")
     p.add_argument("--eval-target-label", help="Offline label for the bound simulation target")
+    p.add_argument("--tracker-mode", choices=TRACKER_MODES, default="off")
+    p.add_argument("--tracker-hz", type=int, choices=TRACKER_RATES, default=2)
+    p.add_argument("--tracker-target", default="", help="Visual label for tracker ROI and SAM3 text acquisition")
+    p.add_argument("--tracker-bbox", type=int, nargs=4, metavar=("X0", "Y0", "X1", "Y1"),
+                   help="First agentview ROI in half-open pixel bounds")
     p.add_argument("--perception-backend", choices=("sam3", "fallback", "unspecified"), default="unspecified")
     p.add_argument("--record-eval", action="store_true", help="Record the offline telemetry in upstream_exact")
     p.add_argument("--episode-cohort", default="", help="Optional cohort label for offline grouping")
-    return p.parse_args()
+    args = p.parse_args()
+    if args.tracker_mode == "fuse" and args.observer_mode in ORACLE_MODES:
+        p.error("--tracker-mode fuse requires a sensor-based observer")
+    if args.tracker_bbox is not None:
+        x0, y0, x1, y1 = args.tracker_bbox
+        if not (0 <= x0 < x1 and 0 <= y0 < y1):
+            p.error("--tracker-bbox requires nonnegative, increasing pixel bounds")
+    return args
 
 
 def main() -> None:
@@ -92,6 +105,7 @@ def main() -> None:
             "RT_EVAL_TARGET_LABEL",
             "RT_PERCEPTION_BACKEND",
             "RT_EPISODE_COHORT",
+            "RT_TRACKER_SPEC_JSON",
             "NO_PROXY",
             "no_proxy",
         ):
@@ -103,6 +117,22 @@ def main() -> None:
     _bench_session.server_env = _rt_server_env
 
     class InterruptibleLiberoHost(LiberoHost):
+        def _find(self, cam, text=None, *, at=None, points=None, labels=None, box=None):
+            masks = super()._find(cam, text, at=at, points=points, labels=labels, box=box)
+            if args.tracker_mode != "off" and len(masks) == 1 and masks[0].cam == "agentview":
+                visual = masks[0]
+                x0, y0, x1, y1 = visual.box
+                self._call("tracking_box", step=visual.seq, target=visual.label, xyxy=[x0, y0, x1 + 1, y1 + 1])
+            return masks
+
+        def _call(self, op, **kwargs):
+            reply = super()._call(op, **kwargs)
+            if args.tracker_mode == "fuse" and op in ("arc", "home"):
+                res = reply.get("result", {})
+                if res.get("preempted") and not kwargs.get("dry_run"):
+                    self._raise_preempt(res)
+            return reply
+
         def _goto(
             self,
             xyz=None,
@@ -134,50 +164,48 @@ def main() -> None:
 
             res = captured.get("res") or {}
             if res.get("preempted") and not dry_run:
-                # The total includes hold steps taken after the path was interrupted.
-                sent = int(res.get("steps", 0)) - int(res.get("settled", 0))
-                planned = int(res.get("planned_steps", max(1, sent)))
-                pct = 100.0 * sent / max(1, planned)
-                reason = res.get("preempt_reason", "dynamic_change")
-                speech = res.get("preempt_speech", "")
-                guidance = res.get("preempt_guidance", "")
-                fresh_frame = False
-                try:
-                    self._look("agentview")
-                    fresh_frame = True
-                except Exception:
-                    pass
-                if "human_redirect" in str(reason).lower():
-                    tail = (
-                        "IMPORTANT: The human has updated the instruction mid-execution. "
-                        "Remaining lines in this cell were aborted; follow the updated human instruction above "
-                        "from the attached fresh workspace image (do NOT continue the superseded old target)."
-                    )
-                else:
-                    tail = (
-                        "Remaining lines in this cell were aborted to prevent stale execution; "
-                        "fresh workspace image is attached — re-perceive and replan from current state."
-                    )
-                msg = (
-                    f"[PREEMPTED] Motion stopped safely after {sent}/{planned} steps ({pct:.0f}%). "
-                    f"Reason={reason}. "
-                    + (f"Monitor/Human: {speech} " if speech else "")
-                    + (f"Updated guidance: {guidance} " if guidance else "")
-                    + tail
-                )
-                self.log(
-                    {
-                        "kind": "preempted",
-                        "reason": reason,
-                        "sent": sent,
-                        "planned": planned,
-                        "speech": speech,
-                        "guidance": guidance,
-                        **({"settled_steps": res.get("settled"), "fresh_frame": fresh_frame} if record_eval else {}),
-                    }
-                )
-                raise CallFailed("Preempted", msg)
+                self._raise_preempt(res)
             return move
+
+        def _raise_preempt(self, res):
+            sent = int(res.get("steps", 0)) - int(res.get("settled", 0))
+            planned = int(res.get("planned_steps", max(1, sent)))
+            pct = 100.0 * sent / max(1, planned)
+            reason = res.get("preempt_reason", "dynamic_change")
+            speech = res.get("preempt_speech", "")
+            guidance = res.get("preempt_guidance", "")
+            guidance_data = res.get("preempt_guidance_data")
+            fresh_frame = False
+            try:
+                self._look("agentview")
+                fresh_frame = True
+            except Exception:
+                pass
+            if "human_redirect" in str(reason).lower() or (args.tracker_mode == "fuse" and reason == "goal_switch"):
+                tail = (
+                    "IMPORTANT: The human has updated the instruction mid-execution. "
+                    "Remaining lines in this cell were aborted; follow the updated human instruction above "
+                    "from the attached fresh workspace image (do NOT continue the superseded old target)."
+                )
+            else:
+                tail = (
+                    "Remaining lines in this cell were aborted to prevent stale execution; "
+                    "fresh workspace image is attached — re-perceive and replan from current state."
+                )
+            msg = (
+                f"[PREEMPTED] Motion stopped safely after {sent}/{planned} steps ({pct:.0f}%). "
+                f"Reason={reason}. "
+                + (f"Monitor/Human: {speech} " if speech else "")
+                + (f"Updated guidance: {guidance} " if guidance else "")
+                + tail
+            )
+            self.log({
+                "kind": "preempted", "reason": reason, "sent": sent, "planned": planned,
+                "speech": speech, "guidance": guidance,
+                **({"guidance_data": guidance_data} if guidance_data is not None else {}),
+                **({"settled_steps": res.get("settled"), "fresh_frame": fresh_frame} if record_eval else {}),
+            })
+            raise CallFailed("Preempted", msg)
 
     class InterruptibleLiberoSession(LiberoSession):
         server_module = "liverua.benches.libero.server"
@@ -186,7 +214,9 @@ def main() -> None:
         def result_fields(self, verdict):
             fields = super().result_fields(verdict)
             if args.polling_mode == "clean_fixed":
-                return {**fields, "polling_mode": args.polling_mode}
+                fields = {**fields, "polling_mode": args.polling_mode}
+            if args.tracker_mode != "off":
+                fields = {**fields, "tracker_mode": args.tracker_mode, "tracker_hz": args.tracker_hz}
             return fields
 
     out_dir = Path(args.out)
@@ -216,13 +246,17 @@ def main() -> None:
     os.environ["RT_OBSERVER_SPEC_JSON"] = json.dumps(obs_spec)
     os.environ["RT_MONITOR_INTERVAL"] = str(args.monitor_interval)
     os.environ["RT_METRICS_PATH"] = str(metrics_path)
-    record_eval = args.record_eval or args.polling_mode == "clean_fixed"
+    record_eval = args.record_eval or args.polling_mode == "clean_fixed" or args.tracker_mode != "off"
     os.environ["RT_POLLING_MODE"] = args.polling_mode
     os.environ["RT_TRACE_PATH"] = ""
     os.environ["RT_OBSERVER_TARGET"] = args.observer_target or ""
     os.environ["RT_EVAL_TARGET_LABEL"] = args.eval_target_label or ""
     os.environ["RT_PERCEPTION_BACKEND"] = args.perception_backend
     os.environ["RT_EPISODE_COHORT"] = args.episode_cohort
+    os.environ["RT_TRACKER_SPEC_JSON"] = json.dumps({
+        "mode": args.tracker_mode, "hz": args.tracker_hz, "target": args.tracker_target,
+        "bbox": args.tracker_bbox, "sam3_url": args.sam3_url,
+    })
     os.environ.setdefault("OPENAI_API_KEY", "local-eval")
 
     cfg = {

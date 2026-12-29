@@ -11,13 +11,15 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import Any
 
 import numpy as np
 
+from liverua.benches.libero.tracking_input import AgentViewInput, robot_telemetry
 from liverua.events import DynamicEventManager
-from liverua.observer import LiveObserver, ObserverDecision
+from liverua.observer import LiveObserver, ObserverDecision, TrackingMonitor
+from liverua.tracking import DriftEvent, RobotTelemetry
 
 POLLING_MODES = ("upstream_exact", "clean_fixed")
 ORACLE_MODES = ("oracle", "oracle_sem")
@@ -76,6 +78,8 @@ def install_interruptible_arm(
     polling_mode: str = "upstream_exact",
     record: Callable[[dict[str, Any]], None] | None = None,
     observer_target: str | None = None,
+    tracking: TrackingMonitor | None = None,
+    tracking_input: AgentViewInput | None = None,
 ) -> InterruptMetrics:
     """Wrap ``arm.follow`` in-place with continuous perception and safe soft preemption."""
     if polling_mode not in POLLING_MODES or monitor_interval < 1:
@@ -87,14 +91,112 @@ def install_interruptible_arm(
     unhandled_actionable_step: list[int] = []
     oracle = observer.mode in ORACLE_MODES
     clean_observer = polling_mode == "clean_fixed" and not oracle
+    fuse = tracking is not None and tracking.mode == "fuse"
+    if fuse and oracle:
+        raise ValueError("fuse requires a sensor-based observer")
+    if (tracking is None) != (tracking_input is None):
+        raise ValueError("tracking requires a sensor adapter")
     primitive_id = 0
+
+    def injection_tcp_world():
+        try:
+            return arm.sim.data.site_xpos[arm.sim.site_id].copy()
+        except Exception:
+            return None
+
+    def record_injection(tcp_world, motion_origin):
+        fired = event_mgr.on_control_step(arm.sim.steps, tcp_world=tcp_world)
+        for ev in fired:
+            if ev.actionable:
+                unhandled_actionable_step.append(ev.sim_step)
+            if record is not None:
+                record({"kind": "ground_truth", "sim_step": ev.sim_step, "primitive_id": primitive_id,
+                        "monotonic_s": ev.wall_time, "event_type": ev.event_type,
+                        "actionable": ev.actionable, "payload": ev.payload})
+        if motion_origin is not None:
+            position = event_mgr.target_world_pos()
+            record({"kind": "moving_sample", "sim_step": arm.sim.steps, "primitive_id": primitive_id,
+                    "monotonic_s": time.monotonic(), "target": event_mgr.target_name,
+                    "displacement_m": float(np.linalg.norm(position[:2] - motion_origin[:2])),
+                    "active": event_mgr.moving_active and arm.sim.steps >= event_mgr.spec.start_step})
+        return fired
+
+    def sample_tracking(
+        pack: dict, robot: RobotTelemetry, sim_time_s: float, sensor_ms: float,
+    ) -> DriftEvent | None:
+        t0 = time.perf_counter()
+        frame = tracking_input.frame(pack, primitive_id, sim_time_s, robot,
+                                     needs_roi=tracking.tracker.needs_reacquire)
+        t1 = time.perf_counter()
+        sample = tracking.sample(frame)
+        if sample is None:
+            return None
+        observation, drift = sample
+        tracker_ms = (time.perf_counter() - t1) * 1000
+        if record is not None:
+            now = time.monotonic()
+            stamp = {"sim_step": arm.sim.steps, "primitive_id": primitive_id, "monotonic_s": now}
+            record({"kind": "tracker_tick", **asdict(observation), **stamp, "eligible": drift.eligible,
+                    "gated": drift.gated, "holding": robot.holding, "gripper_transition": robot.gripper_transition,
+                    "delta_xy_m": drift.delta_xy_m, "displacement_m": drift.displacement_m,
+                    "render_ms": sensor_ms, "adapter_ms": (t1 - t0) * 1000, "tracker_ms": tracker_ms})
+            if drift.event is not None:
+                record({"kind": "detect", **stamp, "source": "tracker", "reason": "object_moved",
+                        **asdict(drift.event), "direction_xy": drift.event.direction_xy})
+        return drift.event
+
+    def observe_pack() -> tuple[dict, float]:
+        t0 = time.perf_counter()
+        pack = arm.sim.observe(["agentview"], robot_mask=False)
+        return pack, (time.perf_counter() - t0) * 1000
+
+    def tracking_telemetry(fingers_still: float) -> RobotTelemetry:
+        robot = robot_telemetry(arm, fingers_still)
+        if robot.holding or robot.gripper_transition:
+            tracking.pause()
+        return robot
+
+    def tracker_tick_due(sent: int, interval: int) -> bool:
+        clock = arm.sim.steps if polling_mode == "clean_fixed" else sent
+        return clock % interval == 0
 
     def interruptible_follow(path, start, guard=True, strain=True):
         nonlocal primitive_id
-        if observer.mode == "none" and event_mgr.spec.mode == "static":
+        static_open = observer.mode == "none" and event_mgr.spec.mode == "static"
+        if static_open and tracking is None:
             return orig_follow(path, start, guard=guard, strain=strain)
 
         from rua_harness.benches import arm as A
+
+        planned = len(path)
+        primitive_id += 1
+        track_interval = round(1 / (A.DT * tracking.hz)) if tracking is not None else None
+        if tracking is not None and planned and not arm.sim.over:
+            robot = tracking_telemetry(A.FINGERS_STILL)
+            pack, sensor_ms = observe_pack()
+            sample_tracking(pack, robot, arm.sim.steps * A.DT, sensor_ms)
+
+        if static_open and not fuse:
+            # Keep the original open-loop controller and settle behavior in shadow.
+            original_step = arm.step
+            sent = 0
+
+            def passive_step(*args, **kwargs):
+                nonlocal sent
+                alive = original_step(*args, **kwargs)
+                sent += 1
+                if alive and sent < planned:
+                    robot = tracking_telemetry(A.FINGERS_STILL)
+                    if tracker_tick_due(sent, track_interval):
+                        pack, sensor_ms = observe_pack()
+                        sample_tracking(pack, robot, arm.sim.steps * A.DT, sensor_ms)
+                return alive
+
+            arm.step = passive_step
+            try:
+                return orig_follow(path, start, guard=guard, strain=strain)
+            finally:
+                arm.step = original_step
 
         goal_site = path[-1] if path else start
         arm.came_from = arm.sim.arm_joints()
@@ -103,8 +205,6 @@ def install_interruptible_arm(
         stretched, jammed, margin = False, False, arm.elbow.margin(arm.bend())
         preempted, preempt_dec = False, None
 
-        planned = len(path)
-        primitive_id += 1
         moving = record is not None and event_mgr.spec.mode == "moving_target"
         motion_origin = event_mgr.target_world_pos() if moving else None
         for i, pose in enumerate(path):
@@ -115,25 +215,8 @@ def install_interruptible_arm(
             alive = arm.step(arm.arm_command(before, pose, after))
             steps += 1
 
-            tcp_world = None
-            try:
-                tcp_world = arm.sim.data.site_xpos[arm.sim.site_id].copy()
-            except Exception:
-                pass
-            fired = event_mgr.on_control_step(arm.sim.steps, tcp_world=tcp_world)
-            for ev in fired:
-                if ev.actionable:
-                    unhandled_actionable_step.append(ev.sim_step)
-                if record is not None:
-                    record({"kind": "ground_truth", "sim_step": ev.sim_step, "primitive_id": primitive_id,
-                            "monotonic_s": ev.wall_time, "event_type": ev.event_type,
-                            "actionable": ev.actionable, "payload": ev.payload})
-            if moving and motion_origin is not None:
-                position = event_mgr.target_world_pos()
-                record({"kind": "moving_sample", "sim_step": arm.sim.steps, "primitive_id": primitive_id,
-                        "monotonic_s": time.monotonic(), "target": event_mgr.target_name,
-                        "displacement_m": float(np.linalg.norm(position[:2] - motion_origin[:2])),
-                        "active": event_mgr.moving_active and arm.sim.steps >= event_mgr.spec.start_step})
+            fired = record_injection(injection_tcp_world(), motion_origin)
+            robot = tracking_telemetry(A.FINGERS_STILL) if tracking is not None else None
 
             if strain and arm.straining():
                 jammed = True
@@ -152,9 +235,20 @@ def install_interruptible_arm(
                 break
 
             due = (arm.sim.steps % monitor_interval == 0 if clean_observer
-                   else steps % monitor_interval == 0 or bool(fired))
-            if observer.mode != "none" and due and steps < planned:
-                obs_pack = arm.sim.observe(["agentview"], robot_mask=False)
+                   else steps % monitor_interval == 0 or (not fuse and bool(fired)))
+            monitor_due = observer.mode != "none" and due and steps < planned
+            tracker_due = (tracking is not None and alive and steps < planned
+                           and tracker_tick_due(steps, track_interval))
+            dec = ObserverDecision("SILENT")
+            decision_target = observer_target
+            visual = None
+            if tracker_due or monitor_due:
+                obs_pack, sensor_ms = observe_pack()
+            if tracker_due:
+                visual = sample_tracking(obs_pack, robot, arm.sim.steps * A.DT, sensor_ms)
+                if fuse and visual is not None and observer.mode != "none":
+                    monitor_due |= bool(event_mgr.pending_utterances)
+            if monitor_due:
                 rgb = obs_pack["images"]["agentview"]
                 tcp = arm.sim.tcp()
                 exec_state = {
@@ -168,7 +262,7 @@ def install_interruptible_arm(
                     "holding": bool(arm.grip_goal > 0.0 and arm.sim.finger_width() > 0.004),
                 }
                 utts = event_mgr.pop_utterances()
-                if clean_observer:
+                if clean_observer or fuse:
                     utts = [{"text": u["text"]} for u in utts]
 
                 oracle_sig = None
@@ -190,7 +284,7 @@ def install_interruptible_arm(
                         }
 
                 sampled_at = time.monotonic() if record is not None else None
-                dec: ObserverDecision = observer.observe(
+                dec = observer.observe(
                     rgb_frame=rgb,
                     sim_time_s=arm.sim.steps * A.DT,
                     exec_state=exec_state,
@@ -203,7 +297,9 @@ def install_interruptible_arm(
                                        else observer_target)
                     record({"kind": "monitor_tick", "sim_step": arm.sim.steps, "primitive_id": primitive_id,
                             "sample_monotonic_s": sampled_at, "monotonic_s": decision_time,
-                            "action": dec.action, "reason": dec.reason, "target": decision_target})
+                            "action": dec.action, "reason": dec.reason, "target": decision_target,
+                            **({"decision_eligible": tracking.uses_monitor_preempt(dec)}
+                               if fuse and dec.action == "PREEMPT" else {})})
                 metrics.total_monitor_calls += 1
                 metrics.observer_latencies_ms.append(dec.latency_ms)
                 metrics.preempt_log.append(
@@ -219,38 +315,49 @@ def install_interruptible_arm(
                     }
                 )
 
-                if dec.action == "SPEAK":
-                    metrics.speaks_without_preempt += 1
-                elif dec.action == "PREEMPT":
-                    if record is not None:
-                        record({"kind": "preempt", "sim_step": arm.sim.steps, "primitive_id": primitive_id,
-                                "monotonic_s": time.monotonic(), "reason": dec.reason, "target": decision_target})
-                    preempted = True
-                    preempt_dec = dec
-                    metrics.num_preempts += 1
-                    if unhandled_actionable_step:
-                        trig = unhandled_actionable_step.pop(0)
-                        metrics.true_preempts += 1
-                        metrics.interruption_latencies_steps.append(max(0, arm.sim.steps - trig))
-                    elif event_mgr.spec.mode == "moving_target" and event_mgr.target_displacement_since_last() >= 0.03:
-                        metrics.true_preempts += 1
-                    else:
-                        metrics.false_preempts += 1
+            if fuse:
+                dec = tracking.arbitrate(dec, visual)
+                if dec.guidance_data is not None:
+                    decision_target = dec.guidance_data["target"]
+            if dec.action == "SPEAK":
+                metrics.speaks_without_preempt += 1
+            elif dec.action == "PREEMPT":
+                if record is not None:
+                    detail = ({"source": "tracker", "guidance_data": dec.guidance_data}
+                              if dec.guidance_data is not None else {})
+                    record({"kind": "preempt", "sim_step": arm.sim.steps, "primitive_id": primitive_id,
+                            "monotonic_s": time.monotonic(), "reason": dec.reason, "target": decision_target,
+                            **detail})
+                preempted = True
+                preempt_dec = dec
+                metrics.num_preempts += 1
+                if unhandled_actionable_step:
+                    trig = unhandled_actionable_step.pop(0)
+                    metrics.true_preempts += 1
+                    metrics.interruption_latencies_steps.append(max(0, arm.sim.steps - trig))
+                elif event_mgr.spec.mode == "moving_target" and event_mgr.target_displacement_since_last() >= 0.03:
+                    metrics.true_preempts += 1
+                else:
+                    metrics.false_preempts += 1
 
+                if dec.guidance_data is None:
                     event_mgr.mark_observed()
-                    observer.apply_preempt_update(dec, event_mode="" if clean_observer else event_mgr.spec.mode)
-                    metrics.preempt_log.append(
-                        {
-                            "sim_step": arm.sim.steps,
-                            "sent": steps,
-                            "planned": planned,
-                            "reason": dec.reason,
-                            "speech": dec.speech,
-                            "guidance": dec.guidance,
-                            "latency_ms": dec.latency_ms,
-                        }
-                    )
-                    break
+                switched = observer.apply_preempt_update(dec, event_mode="" if clean_observer or fuse else event_mgr.spec.mode)
+                if switched and tracking is not None:
+                    tracking.tracker.clear_target()
+                    tracking_input.clear_target()
+                metrics.preempt_log.append(
+                    {
+                        "sim_step": arm.sim.steps,
+                        "sent": steps,
+                        "planned": planned,
+                        "reason": dec.reason,
+                        "speech": dec.speech,
+                        "guidance": dec.guidance,
+                        "latency_ms": dec.latency_ms,
+                    }
+                )
+                break
 
         settled, stalled = 0, False
         if preempted:
@@ -261,6 +368,9 @@ def install_interruptible_arm(
                 alive = arm.step(arm.arm_command(hold_now, hold_now, hold_now))
                 steps += 1
                 settled += 1
+                if fuse:
+                    # Disturbances are independent of the command; observe any real onset during braking.
+                    record_injection(injection_tcp_world(), motion_origin)
             arm.integral[:] = 0.0
             _, arm.hold = arm.site_now()
             err_m, err_r = arm._lag(goal_site)
@@ -275,6 +385,8 @@ def install_interruptible_arm(
                 "preempt_reason": preempt_dec.reason if preempt_dec else "preempt",
                 "preempt_speech": preempt_dec.speech if preempt_dec else "",
                 "preempt_guidance": preempt_dec.guidance if preempt_dec else "",
+                **({"preempt_guidance_data": preempt_dec.guidance_data}
+                   if preempt_dec and preempt_dec.guidance_data is not None else {}),
                 "steps": steps,
                 "planned_steps": planned,
                 "settled": settled,

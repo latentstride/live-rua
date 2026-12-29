@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import re
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 FASTRUA = "5c2f02c3d39a2fb89b7c31e9df61e7ded58ababc"
@@ -88,19 +89,53 @@ class Episode:
     scenario: str
     observer: str = "exec_aware"
     speed: float | None = None
+    injection_target: str | None = None
+    visual_label: str | None = None
+
+    def spec(self) -> dict:
+        fields = asdict(self)
+        for key in ("injection_target", "visual_label"):
+            if fields[key] is None:
+                del fields[key]
+        return fields
 
     def flags(self) -> list[str]:
         flags = ["--task", self.task, "--seed", str(self.seed), "--event-mode", self.scenario,
                  "--observer-mode", self.observer, "--episode-cohort", self.cohort]
         if self.scenario in ("sudden_shift", "moving_target"):
-            flags += ["--target-obj", TARGET]
+            flags += ["--target-obj", self.injection_target or TARGET]
+        if label := self.visual_label or (TARGET_LABELS[self.task] if self.scenario == "moving_target" else None):
+            flags += ["--observer-target", label, "--eval-target-label", label]
         if self.scenario == "moving_target":
-            label = TARGET_LABELS[self.task]
-            flags += ["--observer-target", label, "--eval-target-label", label, "--speed", str(self.speed),
+            flags += ["--speed", str(self.speed),
                       "--start-step", "10", "--mean-reversal-s", "12"]
         if self.scenario in ("sudden_shift", "human_distractor"):
             flags += ["--trigger-step", "35"]
         return flags
+
+
+def tracker_matrix(plan: dict) -> list[Episode]:
+    """Expand a frozen map of injection IDs and independently chosen visual phrases."""
+    cohort, seeds, cases = plan["cohort"], plan["seeds"], plan["tasks"]
+    if cohort not in ("seen", "heldout") or not isinstance(seeds, list) or not seeds or not cases:
+        raise ValueError("expected a seen/heldout cohort with tasks and seeds")
+    if any(type(seed) is not int or seed < 0 for seed in seeds) or len(set(seeds)) != len(seeds):
+        raise ValueError("expected unique nonnegative integer seeds")
+    episodes = []
+    for task, bindings in sorted(cases.items()):
+        match = re.fullmatch(r"libero_(spatial|object|goal|10)_t([0-9])", task)
+        injection, label = bindings["injection_target"], bindings["visual_label"]
+        if (match is None or (int(match[2]) >= 8) != (cohort == "heldout")
+                or not all(isinstance(value, str) and value.strip() for value in (injection, label))):
+            raise ValueError(f"invalid Phase 2 task or target binding: {task}")
+        for seed in seeds:
+            for suffix, scenario, speed in (
+                ("static", "static", None), ("distractor", "human_distractor", None),
+                ("moving-0.045", "moving_target", 0.045), ("moving-0.08", "moving_target", 0.08),
+            ):
+                episodes.append(Episode(f"{cohort}-{task}-s{seed}-{suffix}", cohort, task, seed, scenario,
+                                        speed=speed, injection_target=injection, visual_label=label))
+    return episodes
 
 
 def episode_matrix(stage: str, split_l4: bool = False) -> list[Episode]:

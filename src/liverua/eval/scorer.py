@@ -118,7 +118,11 @@ def match_events(onsets: list[Onset], actions: Iterable[dict], dt: float) -> dic
 
 
 def _action_key(row: dict) -> tuple:
-    return row["sim_step"], row.get("primitive_id"), row.get("reason"), row.get("target")
+    return (*_tick_key(row), row.get("reason"), row.get("target"))
+
+
+def _tick_key(row: dict) -> tuple:
+    return row["sim_step"], row.get("primitive_id")
 
 
 def _map_target(row: dict, aliases: dict[str, str]) -> dict:
@@ -136,7 +140,8 @@ def score_episode(directory: Path) -> dict[str, Any]:
         raise ValueError("result.json lacks a boolean simulator goal verdict")
     if result.get("end") in ("error", "gateway_error") or verdict.get("failure"):
         raise ValueError("result.json identifies an infrastructure failure")
-    if any(key in result and result[key] != start[key] for key in ("task", "seed", "polling_mode")):
+    if any(key in result and result[key] != start.get(key)
+           for key in ("task", "seed", "polling_mode", "tracker_mode", "tracker_hz")):
         raise ValueError("result.json and evaluation trace describe different episodes")
     dt = start["control_dt_s"]
     if not math.isfinite(dt) or dt <= 0:
@@ -148,16 +153,30 @@ def score_episode(directory: Path) -> dict[str, Any]:
     aliases = {start["target"]: start["target_label"]} if start.get("target") and start.get("target_label") else {}
     onsets, moving_available = episode_onsets(rows, scenario, aliases)
     ticks = [row for row in rows if row["kind"] == "monitor_tick"]
+    tracker_mode = start.get("tracker_mode", "off")
+    tracker_ticks = [row for row in rows if row["kind"] == "tracker_tick"]
+    tracker_valid = [row for row in tracker_ticks if row["eligible"]]
     preempts = [row for row in rows if row["kind"] == "preempt"]
+    tracker_preempt_keys = {_tick_key(row) for row in preempts if row.get("source") == "tracker"}
     explicit_detections = {_action_key(row) for row in rows if row["kind"] == "detect"}
+    tracker_detections = [row for row in rows if row["kind"] == "detect" and row.get("source") == "tracker"]
     detections = [row for row in rows if row["kind"] == "detect"
                   or (row["kind"] == "monitor_tick" and row["action"] == "PREEMPT"
-                      and _action_key(row) not in explicit_detections)]
+                      and row.get("decision_eligible", True)
+                      and _action_key(row) not in explicit_detections
+                      and _tick_key(row) not in tracker_preempt_keys)]
     if start["observer_mode"] in ("oracle", "oracle_sem"):
         detections = [_map_target(row, aliases) for row in detections]
         preempts = [_map_target(row, aliases) for row in preempts]
     detections_by_event = match_events(onsets, detections, dt)
     interventions = match_events(onsets, preempts, dt)
+    tracker_onsets = [onset for onset in onsets if onset.reason == "object_moved"]
+    if scenario == "sudden_shift" and start.get("target_label"):
+        tracker_onsets = [
+            Onset(onset.step, onset.first_step, onset.reason, onset.monotonic_s, target=start["target_label"])
+            for onset in tracker_onsets
+        ]
+    tracker_matches = match_events(tracker_onsets, tracker_detections, dt)
     pending_motion = {(row["sim_step"], row["primitive_id"]) for row in rows
                       if row["kind"] == "moving_sample" and row["active"]
                       and 0.030 - 1e-9 <= row["displacement_m"] < 0.040 - 1e-9}
@@ -167,7 +186,17 @@ def score_episode(directory: Path) -> dict[str, Any]:
         and not any(onset.accepts(row, dt) for onset in onsets)
         for row in preempts
     )
-    clean_ticks = [tick for tick in ticks if not any(onset.in_window(tick, dt) for onset in onsets)]
+    clean_monitor = [row for row in ticks if not any(onset.in_window(row, dt) for onset in onsets)]
+    tracker_clean_keys = {_tick_key(row) for row in tracker_valid
+                          if not any(onset.in_window(row, dt) for onset in onsets)}
+    if tracker_mode == "fuse":
+        clean_keys = {_tick_key(row) for row in clean_monitor} | tracker_clean_keys
+        clean_ticks = len(clean_keys)
+        false_stop_ticks = len(clean_keys & {_tick_key(row) for row in preempts})
+    else:
+        clean_ticks = len(clean_monitor)
+        false_stop_ticks = sum(row["action"] == "PREEMPT" for row in clean_monitor)
+    tracker_detect_keys = {_tick_key(row) for row in tracker_detections}
     first = detections_by_event.get(0)
     first_intervention = interventions.get(0)
     on_time = first is not None and first["sim_step"] >= onsets[0].step
@@ -182,6 +211,7 @@ def score_episode(directory: Path) -> dict[str, Any]:
         "task": start["task"], "seed": start["seed"],
         "scenario": scenario, "speed_m_s": start.get("speed_m_s"),
         "polling_mode": start["polling_mode"], "observer_mode": start["observer_mode"],
+        "tracker_mode": tracker_mode, "tracker_hz": start.get("tracker_hz"),
         "perception_backend": start["perception_backend"],
         "gt_events": len(onsets), "matched_detections": len(detections_by_event),
         "matched_interventions": len(interventions), "unmatched_detections": len(detections) - len(detections_by_event),
@@ -193,11 +223,19 @@ def score_episode(directory: Path) -> dict[str, Any]:
         "detection_delay_s": round((first["sim_step"] - onsets[0].step) * dt, 9) if on_time else None,
         "intervention_delay_s": (round((first_intervention["sim_step"] - onsets[0].step) * dt, 9)
                                  if first_intervention is not None and first_intervention["sim_step"] >= onsets[0].step else None),
+        "intervention_lead_s": (round((onsets[0].step - first_intervention["sim_step"]) * dt, 9)
+                                if first_intervention is not None and first_intervention["sim_step"] < onsets[0].step else None),
         "intervention_wall_s": (max(0.0, first_intervention["monotonic_s"] - onsets[0].monotonic_s)
                                if first_intervention is not None and first_intervention["sim_step"] >= onsets[0].step else None),
-        "monitor_ticks": len(ticks), "clean_ticks": len(clean_ticks),
-        "false_stop_ticks": sum(tick["action"] == "PREEMPT" for tick in clean_ticks),
+        "monitor_ticks": len(ticks), "clean_ticks": clean_ticks, "false_stop_ticks": false_stop_ticks,
         "clean_episode": not onsets, "false_stop_episode": not onsets and bool(preempts),
+        "tracker_ticks": len(tracker_ticks), "tracker_valid_ticks": len(tracker_valid),
+        "tracker_clean_ticks": len(tracker_clean_keys),
+        "tracker_false_alarm_ticks": len(tracker_clean_keys & tracker_detect_keys),
+        "tracker_clean_episode": tracker_mode != "off" and not onsets,
+        "tracker_false_alarm_episode": not onsets and bool(tracker_detections),
+        "tracker_positive_episode": tracker_mode != "off" and bool(tracker_onsets),
+        "tracker_first_hit": 0 in tracker_matches,
         "moving_sample_available": moving_available,
         "injection_bound": start.get("target") is not None,
         "servo_engagements": sum(row["kind"] == "servo_engage" for row in rows),
@@ -222,7 +260,8 @@ def percentiles(values: Iterable[float | None]) -> dict:
             "p90": float(np.percentile(data, 90)) if data else None}
 
 
-GROUP_FIELDS = ("scenario", "speed_m_s", "polling_mode", "observer_mode", "perception_backend", "cohort")
+GROUP_FIELDS = ("scenario", "speed_m_s", "polling_mode", "observer_mode", "tracker_mode", "tracker_hz",
+                "perception_backend", "cohort")
 
 
 def summarize(episodes: list[dict]) -> dict:
@@ -240,7 +279,16 @@ def summarize(episodes: list[dict]) -> dict:
         "early_lead_s": percentiles(ep["early_lead_s"] for ep in episodes),
         "detection_delay_s": percentiles(ep["detection_delay_s"] for ep in episodes),
         "intervention_delay_s": percentiles(ep["intervention_delay_s"] for ep in episodes),
+        "intervention_lead_s": percentiles(ep.get("intervention_lead_s") for ep in episodes),
         "intervention_wall_s": percentiles(ep["intervention_wall_s"] for ep in episodes),
+        "tracker_clean_tick_fpr": rate(sum(ep.get("tracker_false_alarm_ticks", 0) for ep in episodes),
+                                       sum(ep.get("tracker_clean_ticks", 0) for ep in episodes)),
+        "tracker_clean_episode_fpr": rate(sum(ep.get("tracker_false_alarm_episode", False) for ep in episodes),
+                                          sum(ep.get("tracker_clean_episode", False) for ep in episodes)),
+        "tracker_first_event_recall": rate(sum(ep.get("tracker_first_hit", False) for ep in episodes),
+                                           sum(ep.get("tracker_positive_episode", False) for ep in episodes)),
+        "tracker_valid_coverage": rate(sum(ep.get("tracker_valid_ticks", 0) for ep in episodes),
+                                       sum(ep.get("tracker_ticks", 0) for ep in episodes)),
         "task_sr": rate(counts("task_success"), n),
         "original_task_sr": rate(counts("original_task_success"), n),
         "initial_goal_switch_satisfied": rate(sum(ep["initial_goal_switch_satisfied"] is True for ep in episodes),
@@ -360,15 +408,18 @@ def markdown(groups: list[dict]) -> str:
     def label(value):
         return str(value).replace("|", r"\|") if value is not None and value != "" else "—"
 
-    header = ("| Scenario | m/s | Polling | Observer | Perception | Cohort | Episodes | Clean-tick FPR | "
+    header = ("| Scenario | m/s | Polling | Observer | Tracker | Hz | Perception | Cohort | Episodes | Clean-tick FPR | "
               "Clean-episode FPR | First-event Recall | GT coverage | Early coverage | Lead p50/p90 s (n) | "
-              "Detection p50/p90 s (n) | Intervention p50/p90 s (n) | Task SR |")
-    rows = [header, "|" + " --- |" * 16]
+              "Detection p50/p90 s (n) | Intervention p50/p90 s (n) | Tracker valid | "
+              "Tracker tick FPR | Tracker episode FPR | Tracker Recall | Task SR |")
+    rows = [header, "|" + " --- |" * (header.count("|") - 1)]
     for group in groups:
         row = [label(group[key]) for key in GROUP_FIELDS] + [str(group["episodes"])]
         row.extend(fraction(group[key]) for key in ("clean_tick_fpr", "clean_episode_fpr", "first_event_recall",
                                                     "trigger_coverage", "early_detection_coverage"))
         row.extend(quantiles(group[key]) for key in ("early_lead_s", "detection_delay_s", "intervention_delay_s"))
+        row.extend(fraction(group[key]) for key in ("tracker_valid_coverage", "tracker_clean_tick_fpr",
+                                                    "tracker_clean_episode_fpr", "tracker_first_event_recall"))
         row.append(fraction(group["task_sr"]))
         rows.append("| " + " | ".join(row) + " |")
     return "\n".join(rows) + "\n"

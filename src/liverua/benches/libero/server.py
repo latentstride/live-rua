@@ -7,6 +7,7 @@ Reads runtime configuration from environment variables:
   - ``RT_METRICS_PATH``       : path to dump episode JSON telemetry on close
   - ``RT_POLLING_MODE``       : upstream_exact or clean_fixed
   - ``RT_TRACE_PATH``         : append-only evaluation trace for a new episode
+  - ``RT_TRACKER_SPEC_JSON``  : tracker mode/rate and its visual ROI source
 """
 from __future__ import annotations
 
@@ -18,13 +19,22 @@ import time
 from pathlib import Path
 from typing import Any, TextIO
 
+from rua_harness.benches.armserver import (
+    Refused,
+    prepare,  # noqa: F401
+)
 from rua_harness.benches.armserver import main as serve_main  # noqa: F401
-from rua_harness.benches.armserver import prepare  # noqa: F401
 from rua_harness.benches.libero.server import Server as BaseLiberoServer
 
+from liverua.benches.libero.tracking_input import AgentViewInput
 from liverua.events import DynamicEventManager, DynamicEventSpec
 from liverua.interruptible import POLLING_MODES, InterruptMetrics, install_interruptible_arm
-from liverua.observer import LiveObserver
+from liverua.observer import TRACKER_MODES, TRACKER_RATES, LiveObserver, TrackingMonitor
+from liverua.tracking import TargetROI
+
+
+class _HomePreempt(Exception):
+    """Return a follow result before home starts the next sub-motion."""
 
 
 class InterruptibleLiberoServer(BaseLiberoServer):
@@ -36,6 +46,9 @@ class InterruptibleLiberoServer(BaseLiberoServer):
         self.metrics_path: Path | None = None
         self.trace: TextIO | None = None
         self.polling_mode = "upstream_exact"
+        self.tracking: TrackingMonitor | None = None
+        self.tracking_input: AgentViewInput | None = None
+        self.sam = None
 
     def open(
         self,
@@ -77,6 +90,24 @@ class InterruptibleLiberoServer(BaseLiberoServer):
         self.polling_mode = os.environ.get("RT_POLLING_MODE", "upstream_exact")
         trace_path = os.environ.get("RT_TRACE_PATH")
         observer_target = os.environ.get("RT_OBSERVER_TARGET") or None
+        tracker_spec = json.loads(os.environ.get("RT_TRACKER_SPEC_JSON", "{}"))
+        tracker_mode = tracker_spec.get("mode", "off")
+        if tracker_mode not in TRACKER_MODES:
+            raise ValueError("unknown tracker mode")
+        if tracker_mode != "off":
+            self.tracking = TrackingMonitor(tracker_mode, tracker_spec.get("hz", 2))
+            if not trace_path:
+                trace_path = str((self.metrics_path.parent if self.metrics_path else Path.cwd()) / "rt_trace.jsonl")
+            sam_url = tracker_spec.get("sam3_url")
+            if sam_url:
+                from rua_harness.vision.sam3_client import Sam3Client
+
+                self.sam = Sam3Client(sam_url, timeout_s=2)
+            bbox = tracker_spec.get("bbox")
+            self.tracking_input = AgentViewInput(
+                f"{task}:{seed}", tracker_spec.get("target") or "", tuple(bbox) if bbox else None,
+                self._locate_target if self.sam is not None else None,
+            )
         if trace_path:
             self.trace = Path(trace_path).open("x", encoding="utf-8", buffering=1)
             self._record({"kind": "episode_start", "schema_version": 1, "task": task, "seed": seed,
@@ -84,6 +115,8 @@ class InterruptibleLiberoServer(BaseLiberoServer):
                           "control_dt_s": self.event_mgr.CONTROL_DT, "event_mode": spec.mode,
                           "monitor_interval": interval, "polling_mode": self.polling_mode,
                           "observer_mode": self.observer.mode, "observer_target": observer_target,
+                          **({"tracker_mode": tracker_mode, "tracker_hz": self.tracking.hz,
+                              "tracker_target": tracker_spec.get("target")} if self.tracking is not None else {}),
                           "cohort": os.environ.get("RT_EPISODE_COHORT", ""),
                           "target": self.event_mgr.target_name,
                           "target_label": os.environ.get("RT_EVAL_TARGET_LABEL") or self.event_mgr.target_name,
@@ -98,8 +131,52 @@ class InterruptibleLiberoServer(BaseLiberoServer):
             polling_mode=self.polling_mode,
             record=self._record if self.trace is not None else None,
             observer_target=observer_target,
+            tracking=self.tracking,
+            tracking_input=self.tracking_input,
         )
         return out
+
+    def _locate_target(self, rgb, target: str) -> TargetROI | None:
+        from rua_harness.vision.sam3_client import Sam3Error
+
+        try:
+            candidates = self.sam.segment(rgb, text=target, max_masks=3, min_score=0.35)
+        except Sam3Error as exc:
+            print(f"[liverua.libero.server] tracker localization failed: {exc}", file=sys.stderr)
+            return None
+        for segment in sorted(candidates, key=lambda candidate: -candidate.score):
+            if segment.area >= 24:
+                x0, y0, x1, y1 = segment.box
+                return TargetROI(target, (x0, y0, x1 + 1, y1 + 1), segment.mask)
+        return None
+
+    def op_tracking_box(self, step: int, target: str, xyxy: list[int]) -> dict:
+        if self.tracking_input is None or not self.tracking.tracker.needs_reacquire or step != self.sim.steps:
+            return {"accepted": False}
+        try:
+            box = TargetROI(target, tuple(xyxy))
+        except (ValueError, TypeError) as exc:
+            raise Refused(str(exc)) from None
+        return {"accepted": self.tracking_input.offer_box(step, box)}
+
+    def op_home(self) -> dict:
+        if self.tracking is None or self.tracking.mode != "fuse":
+            return super().op_home()
+        follow = self.robot.follow
+
+        def interruptible_home_part(*args, **kwargs):
+            result = follow(*args, **kwargs)
+            if result.get("preempted"):
+                raise _HomePreempt(result)
+            return result
+
+        self.robot.follow = interruptible_home_part
+        try:
+            return super().op_home()
+        except _HomePreempt as exc:
+            return self._reply(exc.args[0])
+        finally:
+            self.robot.follow = follow
 
     def _record(self, payload: dict[str, Any]) -> None:
         self.trace.write(json.dumps(payload, allow_nan=False) + "\n")
@@ -114,6 +191,8 @@ class InterruptibleLiberoServer(BaseLiberoServer):
         }
         if self.polling_mode == "clean_fixed":
             payload["polling_mode"] = self.polling_mode
+        if self.tracking is not None:
+            payload.update(tracker_mode=self.tracking.mode, tracker_hz=self.tracking.hz)
         self.metrics_path.parent.mkdir(parents=True, exist_ok=True)
         self.metrics_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
@@ -132,13 +211,26 @@ class InterruptibleLiberoServer(BaseLiberoServer):
             if self.trace is not None:
                 self.trace.close()
                 self.trace = None
+            if self.sam is not None:
+                self.sam.close()
+                self.sam = None
+            self.tracking = self.tracking_input = None
         return super().op_close()
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     parser.add_argument("--polling-mode", choices=POLLING_MODES)
+    parser.add_argument("--tracker-mode", choices=TRACKER_MODES)
+    parser.add_argument("--tracker-hz", choices=TRACKER_RATES, type=int)
     args, remaining = parser.parse_known_args()
     if args.polling_mode is not None:
         os.environ["RT_POLLING_MODE"] = args.polling_mode
+    if args.tracker_mode is not None or args.tracker_hz is not None:
+        tracker_spec = json.loads(os.environ.get("RT_TRACKER_SPEC_JSON", "{}"))
+        if args.tracker_mode is not None:
+            tracker_spec["mode"] = args.tracker_mode
+        if args.tracker_hz is not None:
+            tracker_spec["hz"] = args.tracker_hz
+        os.environ["RT_TRACKER_SPEC_JSON"] = json.dumps(tracker_spec)
     serve_main(remaining, InterruptibleLiberoServer())
