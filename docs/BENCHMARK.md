@@ -1,5 +1,11 @@
 # LIBERO-Live, Verifiable Goal-Switch & RoboDojo Evaluation Protocol
 
+This document describes upstream LiveRUA. The single-A100 paired experiment is documented separately. [A100 measured results](FINAL_RESULTS_REPORT.md)
+
+![Upstream LiveRUA monitoring and LIBERO benchmark summary](../assets/upstream/fig2_results_overview.png)
+
+[Benchmark summary PDF](../assets/upstream/fig2_results_overview.pdf) · [RoboDojo results PNG](../assets/upstream/fig3_robodojo_zeroshot.png) · [RoboDojo results PDF](../assets/upstream/fig3_robodojo_zeroshot.pdf)
+
 ## 1. Unified vs. Decoupled Offline Monitoring & Raw-Audio Benchmark (`186` Clips / `1,220` Turns)
 
 Before closed-loop evaluation, we benchmark zero-shot VLMs (up to 32B), jointly fine-tuned unified single models (`7B–27B`), raw 16 kHz audio (`Omni-RUA-7B-Audio-S2`, `6,418` train / `76` unseen-speaker `.wav`), and decoupled `LiveRUA (JoyAI-8B, 0.99% Frozen-ViT LoRA)` on `186` held-out streams (`1,220` turns) plus `64` held-out 24K planner runs (`<tool_call>` tag & Python AST validity):

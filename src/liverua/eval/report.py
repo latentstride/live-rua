@@ -449,11 +449,14 @@ HEADINGS = ("Variant", "Condition", "Episodes", "Recall", "Clean-tick FPR", "Cle
             "Intervention p50/p90 (s)", "Pre-close XY p90 (mm)", "Added control p50/p90/p95 (ms)", "Peak VRAM (MiB)")
 
 
+def _condition_label(row):
+    return "Overall" if row["scope"] == "overall" else " / ".join(
+        str(row[key]) for key in CONDITION if row[key] not in ("", None))
+
+
 def _table_row(group):
-    condition = "Overall" if group["scope"] == "overall" else " / ".join(
-        str(group[key]) for key in CONDITION if group[key] not in ("", None))
     peak = group["peak_vram_mib"]
-    return [group["variant"], condition, str(group["episodes"]), *(_rate_cell(group[key]) for key in RATES),
+    return [group["variant"], _condition_label(group), str(group["episodes"]), *(_rate_cell(group[key]) for key in RATES),
             _quantile_cell(group["intervention_delay_s"], ("p50", "p90")),
             _quantile_cell(group["pregrasp_tcp_xy_m"], ("p90",), 1000),
             _quantile_cell(group["control_added_ms"], ("p50", "p90", "p95")),
@@ -478,15 +481,43 @@ def _md_table(headings, rows):
     return "\n".join([line(headings), line(["---"] * len(headings)), *(line(row) for row in rows)])
 
 
-def _tex_table(headings, rows, alignment):
+def _tex_table(headings, rows, alignment, environment="tabular"):
     replacements = dict(zip(r"\{}$&#_%^~", (r"\textbackslash{}", r"\{", r"\}", r"\$", r"\&", r"\#",
                                                  r"\_", r"\%", r"\textasciicircum{}", r"\textasciitilde{}")))
 
     def line(cells):
-        return " & ".join("".join(replacements.get(char, char) for char in cell) for cell in cells) + r" \\"
+        escaped = ["".join(replacements.get(char, char) for char in cell) for cell in cells]
+        return " & ".join(cell.replace(r"\_", r"\_\allowbreak{}") if len(cell) > 18 else cell
+                          for cell in escaped) + r" \\"
 
-    return "\n".join([r"\begin{tabular}{" + alignment + "}", r"\hline", line(headings), r"\hline",
-                      *(line(row) for row in rows), r"\hline", r"\end{tabular}"])
+    header = [r"\hline", line(headings), r"\hline"]
+    if environment == "longtable":
+        header.append(r"\endhead")
+    return "\n".join([rf"\begin{{{environment}}}{{{alignment}}}", *header,
+                      *(line(row) for row in rows), r"\hline", rf"\end{{{environment}}}"])
+
+
+def _tex_widths(*widths):
+    return "".join(r">{\raggedright\arraybackslash}p{" + f"{width:g}" + r"\linewidth}" for width in widths)
+
+
+PAIR_HEADINGS = ("Condition", "Candidate / baseline", "Endpoint", "Pairs", "Eligible", "Delta (pp)",
+                 "95% CI (pp)", "Exact p", "Holm p")
+
+
+def _pair_table_rows(comparisons):
+    for row in comparisons:
+        for metric in RATES:
+            delta = row["deltas"][metric]
+            test = row["mcnemar"].get(metric, {})
+            interval = delta["ci95"]
+            yield [
+                _condition_label(row), f"{row['variant']} / {row['baseline']}", metric,
+                str(row["pairs"]), str(test.get("eligible_pairs", "N/A")),
+                _fmt(delta["delta"] * 100 if delta["delta"] is not None else None, 2),
+                " to ".join(_fmt(x * 100, 2) for x in interval) if interval is not None else "N/A",
+                _fmt(test.get("p_value"), 4), _fmt(test.get("holm_p_value"), 4),
+            ]
 
 
 def write_report(report: dict, out: Path) -> None:
@@ -534,22 +565,35 @@ def write_report(report: dict, out: Path) -> None:
     fields = ["record_type", *[key for key in csv_rows[0] if key != "record_type"],
               "estimated_cu", "open_reserved_cu", "observed_balance_delta_cu"]
     with (out / "comparison.csv").open("w", encoding="utf-8", newline="") as stream:
-        writer = csv.DictWriter(stream, fieldnames=fields)
+        writer = csv.DictWriter(stream, fieldnames=fields, lineterminator="\n")
         writer.writeheader()
         writer.writerows([*csv_rows, *csv_billing])
 
     label = SOURCE_LABELS[report["data_source"]]
     rows = [_table_row(group) for group in report["groups"]]
+    pairs = list(_pair_table_rows(report["comparisons"]))
+    paired_notes = ("Intervals resample task–seed blocks. Exact McNemar and Holm-adjusted p values are shown "
+                    "for eligible condition-level binary endpoints. Backend and test eligibility details "
+                    "are preserved in the CSV and JSON.")
     (out / "comparison.md").write_text(
         f"# Phase 4 comparison\n\n{label} · profile {report['profile']}\n\n"
         + _md_table(HEADINGS, rows) + "\n\n"
         + _md_table(BILLING_HEADINGS, billing_rows)
-        + "\n\nPaired deltas, 95% intervals and condition-level exact tests are in comparison.csv and summary.json.\n",
+        + "\n\n## Paired comparisons\n\n" + paired_notes + "\n\n" + _md_table(PAIR_HEADINGS, pairs) + "\n",
         encoding="utf-8",
     )
+    tex_headings = ("Variant", "Condition", "n", "Recall", "Tick FPR", "Episode FPR", "SR",
+                    "Delay (s)", "XY p90 (mm)", "Control (ms)", "VRAM (MiB)")
     (out / "comparison.tex").write_text(
-        f"% {label}; profile {report['profile']}\n" + _tex_table(HEADINGS, rows, "ll" + "r" * 9)
-        + "\n\n" + _tex_table(BILLING_HEADINGS, billing_rows, "lrrr") + "\n", encoding="utf-8",
+        f"% {label}; profile {report['profile']}. Requires array, longtable and pdflscape.\n"
+        + "\\begin{landscape}\n\\footnotesize\n\\setlength{\\tabcolsep}{2pt}\n"
+        + _tex_table(tex_headings, rows, _tex_widths(.13, .17, .03, .074, .074, .074, .074, .08, .07, .08, .058),
+                     environment="longtable")
+        + "\n\n" + _tex_table(BILLING_HEADINGS, billing_rows, "lrrr")
+        + "\n\n% " + paired_notes + "\n"
+        + _tex_table(PAIR_HEADINGS, pairs, _tex_widths(.21, .19, .14, .04, .055, .06, .105, .055, .055),
+                     environment="longtable")
+        + "\n\\end{landscape}\n", encoding="utf-8",
     )
 
 

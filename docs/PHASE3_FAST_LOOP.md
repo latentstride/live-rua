@@ -1,4 +1,4 @@
-# Phase 3-A 20 Hz 拦截与局部视觉伺服
+# 20 Hz 拦截与局部视觉伺服
 
 Phase 3-A 在 LIBERO Harness 的 `Arm.follow` 适配器增加桌面 XY 纠偏。默认沿用原执行与评分路径。显式传入 `--fast-loop-mode off` 可在配对实验中记录快环基线，并启用命令 epoch 和末段标注。活跃模式使用 `--tracker-mode fuse --tracker-hz 20`，单独传活跃模式时自动选择这组参数。每个控制步对应 50 ms 仿真时间。
 
@@ -33,10 +33,8 @@ Phase 3-A 在 LIBERO Harness 的 `Arm.follow` 适配器增加桌面 XY 纠偏。
 
 各活跃变体在每档延迟有 4 次 35 mm 退回，留下 24 个误差样本。`off` 有 32 个误差样本。提前量降低了闭爪前对准误差，三个活跃变体的合成成功率均为 37.5%。该测试床中 0.080 m/s 组在所有变体均未达到 18 mm 接触容差。两速度各有 912 个可见有效拟合，速度误差 p90 均为 0.00718 m/s。一轮 255 步的局部回调微基准测得附加耗时 p95 为 0.185 ms，超过 50 ms 的回调为 0 次。测试覆盖掉帧、低置信与目标失配、路径偏移、速度不确定、拟合突变、连续反转、workspace/IK 拦截、持物与闭爪冻结、旧 Planner 结果、迟到 Monitor 结果和停机后的陈旧写入。
 
-本阶段使用 0 Colab CU。合成闭环与 CPU 回调微基准用于开发验证。Phase 0 §7 的 held-out LIBERO 成功率、静态退化、真实渲染和端到端 20 Hz 调度门槛需要使用固定模型和配对 manifest 单独验收。
+合成闭环与 CPU 微基准验证局部控制器。正式 A100 实验中未观测到末段伺服介入，实测的快环覆盖、轨迹诊断和配对结果见 [实验报告](FINAL_RESULTS_REPORT.md)。
 
-## Colab 配对入口
+## A100 配对评测
 
-将 `notebooks/live_rua_colab_eval.ipynb` 和同提交的 `phase3-source.tar.gz` 放在 Drive 的 `MyDrive/live-rua/notebooks/`。默认使用 `configs/phase3_colab_cases.json` 的 seen 矩阵，覆盖静态、非指令聊天和两种漂移速度，共 16 个场景组合 × 6 个变体。`VARIANTS` 选择分组，`CASE_MATRIX` 指向冻结后的清单，`RUN_ID` 标识可恢复跑批。`phase1_colab_smoke.ipynb` 仍使用原版入口与 `phase1-source.tar.gz`。
-
-保持 run ID、源码提交、矩阵、GPU 档位、分割后端和变体配置一致可以继续未完成的 episode。驱动在每个 episode 完成后提交日志与 SHA-256 清单到 Drive，并在恢复时验证工件。报告 `score.json` 包含分组统计和同 task/seed 的配对差异，`score.md` 提供摘要。此交付的 Notebook 仅在本地验证 JSON 和代码语法。
+[评测矩阵](../configs/a100_paired_eval.json) 定义视频和追踪的工作负载，评测入口为 [A100 notebook](../notebooks/live_rua_colab_eval.ipynb)。单卡实测服务设置与逐局命令见 [闭环复现](FINAL_RESULTS_REPORT.md#在自己的-a100-上重跑闭环)。同一运行继续未完成的 episode 时使用原有源码、矩阵和配置，驱动会校验已完成回合的文件及 SHA-256 清单。

@@ -1,4 +1,4 @@
-"""Durable episode commits and resume validation for the Colab driver."""
+"""Durable episode commits and recovery validation for the Colab driver."""
 
 from __future__ import annotations
 

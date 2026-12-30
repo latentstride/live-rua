@@ -5,8 +5,8 @@ We welcome contributions to LiveRUA — including new simulator adapters, dynami
 ## Development Setup
 
 ```bash
-pip install -e ".[dev]"
-ruff check src tests
+python -m pip install -e '.[dev,viz]'
+ruff check src tests scripts
 pytest
 ```
 

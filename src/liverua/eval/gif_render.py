@@ -57,7 +57,7 @@ def _frames(directory: Path) -> dict[int, Path]:
     return frames
 
 
-def load_clip(directory: Path, *, source: str) -> Clip:
+def load_clip(directory: Path, *, source: str, archive: Path | None = None) -> Clip:
     custom = directory / "telemetry.json"
     native = not custom.is_file()
     if not native:
@@ -76,6 +76,10 @@ def load_clip(directory: Path, *, source: str) -> Clip:
             raise ValueError("demo episode has an infrastructure failure")
         success = result["verdict"]["success"]
         directory = directory / "demo-rgb"
+    if archive is not None:
+        if not native:
+            raise ValueError("archived RGB requires a native episode verdict")
+        directory = archive / "rgb"
     start, end = range_trace(rows)
     dt = start["control_dt_s"]
     scenario = start["event_mode"]
@@ -274,12 +278,16 @@ def _encode(left, right, source, elapsed, width, count, palette):
         canvas = Image.new("RGB", (full_width, top + height + 73), COLORS["paper"])
         draw = ImageDraw.Draw(canvas)
         draw.text((margin, 9), SOURCES[source], font=title_font, fill=COLORS["ink"])
-        draw.text((full_width - margin, 12), f"Sim time {t:05.2f} s", anchor="ra", font=font, fill=COLORS["muted"])
+        draw.text((full_width - margin, 12), f"Frame {index + 1:03d}  ·  {t:05.2f} s",
+                  anchor="ra", font=font, fill=COLORS["muted"])
+        speed = f" · {left.speed_m_s:g} m/s" if left.speed_m_s is not None else ""
+        draw.text((margin, 33), f"{left.task} / seed {left.seed} · {left.scenario.replace('_', ' ')}{speed}",
+                  font=font, fill=COLORS["muted"])
         for i, panel in enumerate(panels):
             x = margin + i * (width + gutter)
-            label = ("Clean fixed  |  baseline", "Phase 3 full  |  20 Hz servo")[i]
-            draw.text((x, top - 22), label, font=font, fill=COLORS["ink"])
-            panel.draw(canvas, x, top, t, index == count, font)
+            label = ("Clean fixed  |  baseline", "Phase 3 full  |  tracker + servo config")[i]
+            draw.text((x, top - 14), label, font=font, fill=COLORS["ink"])
+            panel.draw(canvas, x, top + 5, t, index == count, font)
         frames.append(canvas.quantize(colors=palette, method=Image.Quantize.FASTOCTREE, dither=Image.Dither.NONE))
     target_ms = round(elapsed * 100)
     step_ms = max(2, target_ms // count)
@@ -308,6 +316,35 @@ def find_demo_pairs(directories: list[Path]) -> list[tuple[Clip, Clip]]:
     if any(set(arms) != set(VARIANTS) for arms in grouped.values()):
         raise ValueError("an archived demo arm is missing its synchronized counterpart")
     return [tuple(arms[variant] for variant in VARIANTS) for arms in grouped.values()]
+
+
+def archived_demo_pairs(root: Path, directories: list[Path]) -> list[tuple[Clip, Clip]]:
+    """Validate the final archive's RGB inventory against the completed episodes."""
+    paired_cases = read_json(root / "demos.json")["paired_cases"]
+    episodes = {path.name: path for path in directories}
+    pairs = []
+    cases = set()
+    for entry in paired_cases:
+        name = entry["case"]
+        if Path(name).name != name or name in (".", "..") or name in cases:
+            raise ValueError("invalid or duplicate archived demo case")
+        cases.add(name)
+        clips = []
+        for variant in VARIANTS:
+            archive = root / "demo_frames" / name / variant
+            telemetry = read_json(archive / "telemetry.json")
+            episode = episodes.get(telemetry["episode"])
+            if episode is None or telemetry["episode"] != f"{name}-{variant}":
+                raise ValueError("archived demo arm does not match a completed evaluation episode")
+            if telemetry["events"] != read_jsonl(episode / "rt_trace.jsonl"):
+                raise ValueError("archived demo telemetry differs from the native trace")
+            clip = load_clip(episode, source="measured", archive=archive)
+            names = [path.name for _, path in sorted(clip.frames.items())]
+            if names != telemetry["frames"] or len(names) != entry["frames_per_arm"]:
+                raise ValueError("archived demo frame inventory disagrees with its manifest")
+            clips.append(clip)
+        pairs.append((clips[0], clips[1]))
+    return pairs
 
 
 def main() -> None:

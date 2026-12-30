@@ -1,4 +1,4 @@
-"""Run and resume the Phase 1 Colab smoke from a pinned local checkout."""
+"""Run and recover the Phase 1 Colab smoke from a pinned local checkout."""
 
 from __future__ import annotations
 

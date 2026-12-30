@@ -185,7 +185,7 @@ def test_sam_access_denial_fallback_is_explicit(colab, monkeypatch):
         colab.models.select_backend("sam3", True, "test-token")
 
 
-def test_snapshot_uses_pinned_revision_and_drive_as_resume_cache(colab, tmp_path, monkeypatch):
+def test_snapshot_uses_pinned_revision_and_drive_as_recovery_cache(colab, tmp_path, monkeypatch):
     drive, work = tmp_path / "drive", tmp_path / "content"
     model = colab.cfg.SAM
     hub = ModuleType("huggingface_hub")
@@ -225,7 +225,7 @@ def static_artifacts(colab, tmp_path, *, backend="fallback"):
     return record
 
 
-def test_manifest_atomic_commit_and_resume(colab, tmp_path):
+def test_manifest_atomic_commit_and_recovery(colab, tmp_path):
     config = {"perception_backend": "fallback", "polling_mode": "clean_fixed"}
     record = static_artifacts(colab, tmp_path / "local")
     payload = bytes(range(256)) * 4097
@@ -243,10 +243,10 @@ def test_manifest_atomic_commit_and_resume(colab, tmp_path):
     }
     log.data["episodes"]["open"]["state"] = "running"
     log.save()
-    resumed = colab.manifest.Manifest(root, config)
-    assert resumed.recover("open", spec)
-    assert resumed.data["episodes"]["open"]["attempts"] == 1
-    assert resumed.data["episodes"]["open"]["wall_s"] == 5.1
+    recovered = colab.manifest.Manifest(root, config)
+    assert recovered.recover("open", spec)
+    assert recovered.data["episodes"]["open"]["attempts"] == 1
+    assert recovered.data["episodes"]["open"]["wall_s"] == 5.1
     with pytest.raises(ValueError, match="different configuration"):
         colab.manifest.Manifest(root, {**config, "perception_backend": "sam3"})
 

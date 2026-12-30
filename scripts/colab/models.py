@@ -1,4 +1,4 @@
-"""Resume pinned snapshots on Drive and stage verified files on local disk."""
+"""Stage pinned snapshots from Drive and verify files on local disk."""
 
 from __future__ import annotations
 

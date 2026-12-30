@@ -66,14 +66,14 @@ def run_gates(source, source_id, drive, work, root, plan, budget, balance, start
     if (root / "manifest.json").exists():
         previous = load_json(root / "manifest.json")["config"]
         if previous["source_id"] != source_id:
-            raise ValueError("resume requires the original source archive")
+            raise ValueError("continuing a run requires the original source archive")
         if previous["perception_backend"] != backend:
-            raise ValueError("resume requires the original perception backend")
+            raise ValueError("continuing a run requires the original perception backend")
     else:
         # This identity also covers bootstrap failures before the episode manifest is created.
         source_file = root / "source-id.txt"
         if source_file.exists() and source_file.read_text().strip() != source_id:
-            raise ValueError("resume requires the original source archive")
+            raise ValueError("continuing a run requires the original source archive")
         source_file.write_text(source_id + "\n", encoding="utf-8")
     gpu = detect_gpu(subprocess.check_output([
         "nvidia-smi", "--query-gpu=name,memory.total,driver_version,uuid", "--format=csv,noheader,nounits",

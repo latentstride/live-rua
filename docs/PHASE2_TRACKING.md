@@ -1,6 +1,6 @@
-# Phase 2-A · RGB-D 慢漂移检测
+# RGB-D 慢漂移检测
 
-本阶段完成纯 CPU 检测器、LIBERO 闭环接入和合成验证，Colab 用量为 **0 CU**。Held-out GPU 验收沿用 [Phase 0 §6](PHASE0_PLAN.md#6-phase-2--检测层) 的门槛。
+RGB-D 追踪为 LIBERO 提供基于传感器的漂移检测。下文给出接口、门控和合成验证，A100 闭环结果见 [实测报告](FINAL_RESULTS_REPORT.md)。
 
 ## 输入与几何
 
@@ -71,27 +71,9 @@ PYTHONPATH=src:tests python -m phase2_scene
 
 CPU 计时从已取得的 RGB-D 帧开始。在线 `rt_trace.jsonl` 分列 `render_ms`、`adapter_ms`（含按需 SAM3）和 `tracker_ms`。512 × 512 的参考和当前 uint8 灰度金字塔合计约 0.66 MiB，进程另持有传感器缓冲区与临时匹配数组。追踪器计算与状态驻留 CPU。在线总体显存峰值与墙钟成本由 Colab supervisor 在渲染、Planner、Monitor 和已有 SAM3 服务联合运行时测量。
 
-## Colab 验收
+## 配对闭环
 
-后续 GPU 验收使用已通过 Phase 1 资格检查的运行环境。将该提交的源码归档解包到 Colab，按 [Phase 0 §5](PHASE0_PLAN.md#5-phase-1--最小闭环) 完成 bootstrap、EGL、模型和视觉服务预检。先在 seen task 调参并冻结，再编制 held-out 清单。清单的 `cohort` 取 `seen` 或 `heldout`，`seeds` 为冻结的 seed 列表，`tasks` 把实际 task ID 映射到 `injection_target` 和 `visual_label`。前者供事件注入与离线身份核对，后者是依据相机画面预登记的文本。四个 suite 的 t8、t9 各配五个种子时，矩阵产生 80 个 moving、40 个 static 和 40 个 distractor episode。
-
-```bash
-POLICY="$W/envs/policy/bin/python"
-PHASE2_CASES="$DRIVE_ROOT/results/phase2-heldout-cases.json"
-for arm in off:2 shadow:2 shadow:20 fuse:2 fuse:20; do
-  tracker_mode=${arm%:*}
-  tracker_hz=${arm#*:}
-  "$POLICY" scripts/colab/phase1.py \
-    --source-id "$SOURCE_ID" --run-id "phase2-heldout-${tracker_mode}-${tracker_hz}hz" \
-    --tracker-cases "$PHASE2_CASES" --polling-mode clean_fixed \
-    --tracker-mode "$tracker_mode" --tracker-hz "$tracker_hz" --max-wall-minutes 90
-done
-"$POLICY" -m liverua.eval.scorer "$DRIVE_ROOT/results/phase2-heldout-fuse-20hz" \
-  --baseline "$DRIVE_ROOT/results/phase2-heldout-off-2hz" \
-  --out "$DRIVE_ROOT/results/phase2-heldout-comparison"
-```
-
-同一运行 ID 可继续未完成的批次，恢复时清单、模式、采样率与模型配置需一致。以相同清单和 `--polling-mode upstream_exact --tracker-mode off` 另存原版对照。每个速度与负例场景按预登记方案报告 Recall、任务成功率、clean FPR、有效采样数、onset 后 p90、提前量和配对区间。合成环境中的 2 Hz 三次确认超过 0.75 s 匹配窗，20 Hz 路径仍须在真实 held-out 场景检验可见覆盖率和完整验收门槛。
+正式 A100 评测在相同任务、seed、感知后端与场景对比 `clean_fixed`、`phase2_detect` 和 `phase3_full`。矩阵将仿真实例映射到离线评分用的 `injection_target` 与模型视觉查询用的 `visual_label`。在线跟踪使用感知结果与机器人状态。[评测矩阵](../configs/a100_paired_eval.json) · [闭环复现](FINAL_RESULTS_REPORT.md#在自己的-a100-上重跑闭环)
 
 ## Phase 3 接口
 

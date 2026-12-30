@@ -17,7 +17,7 @@ from PIL import Image
 from test_phase1_scorer import episode as raw_episode
 from test_phase1_scorer import motion, row
 
-from liverua.eval import gif_render, plots, report, scorer
+from liverua.eval import gif_render, plots, release, report, scorer
 from liverua.eval.tabletop import GRIP_TOL_M, TARGET, controller, pose, synthetic_latency_samples
 from liverua.tracking import DriftDetector, RGBDTracker, RobotTelemetry
 from liverua.tracking.servo import ServoSnapshot
@@ -106,6 +106,8 @@ def test_report_joint_eligibility_and_missing_variants(tmp_path):
     assert any(row["first_event_recall_p_value"] == "0.0625" for row in csv_rows)
     assert r"phase3\_full" in (tmp_path / "comparison.tex").read_text()
     assert "Synthetic benchmark" in (tmp_path / "comparison.md").read_text()
+    assert "Exact p" in (tmp_path / "comparison.md").read_text()
+    assert "0.0625" in (tmp_path / "comparison.tex").read_text()
     with pytest.raises(ValueError, match="duplicate"):
         report.build_report(episodes + episodes[:1], source="synthetic")
 
@@ -332,3 +334,41 @@ def test_native_demo_autodiscovery(tmp_path, preview_pair):
     (left, right), = gif_render.find_demo_pairs(archives[::-1])
     assert (left.variant, right.variant) == gif_render.VARIANTS
     assert left.end > right.end and not left.success and right.success
+
+
+def test_release_demo_uses_archived_rgb_and_native_verdict(tmp_path, preview_pair):
+    case = "heldout-tabletop-s0-moving-0.08"
+    (tmp_path / "demos.json").write_text(json.dumps({"paired_cases": [{"case": case, "frames_per_arm": 2}]}))
+    episodes = []
+    for fixture in preview_pair:
+        name = f"{case}-{fixture.name}"
+        episode = tmp_path / "episodes" / name
+        episode.mkdir(parents=True)
+        episodes.append(episode)
+        archive = tmp_path / "demo_frames" / case / fixture.name
+        (archive / "rgb").mkdir(parents=True)
+        images = sorted((fixture / "frames").glob("*.png"))[:2]
+        for image in images:
+            shutil.copyfile(image, archive / "rgb" / image.name)
+        telemetry = json.loads((fixture / "telemetry.json").read_text())
+        (episode / "rt_trace.jsonl").write_text("\n".join(json.dumps(row) for row in telemetry["trace"]))
+        (episode / "result.json").write_text(json.dumps({"verdict": {"success": telemetry["success"]}}))
+        metadata = archive / "telemetry.json"
+        metadata.write_text(json.dumps({"episode": name, "frames": [image.name for image in images],
+                                        "events": telemetry["trace"]}))
+    (left, right), = gif_render.archived_demo_pairs(tmp_path, episodes)
+    assert not left.success and right.success and len(right.frames) == 2
+    changed = json.loads(metadata.read_text())
+    changed["events"] = changed["events"][:-1]
+    metadata.write_text(json.dumps(changed))
+    with pytest.raises(ValueError, match="differs from the native trace"):
+        gif_render.archived_demo_pairs(tmp_path, episodes)
+
+
+def test_release_validates_score_without_platform_norm_rounding(tmp_path):
+    expected = score(pregrasp_tcp_xy_m=[0.0822539674667414])
+    (tmp_path / "gate2-score.json").write_text(json.dumps({"episodes": [expected]}))
+    observed = {**expected, "pregrasp_tcp_xy_m": [0.08225396746674142]}
+    release._validate_score(tmp_path, "gate2", [observed])
+    with pytest.raises(ValueError, match="task_success"):
+        release._validate_score(tmp_path, "gate2", [dict(observed, task_success=True)])

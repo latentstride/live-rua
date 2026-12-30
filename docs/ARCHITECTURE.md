@@ -1,5 +1,9 @@
 # LiveRUA Architecture: Asynchronous Three-Loop Robot-Use Agents
 
+![Upstream LiveRUA architecture and execution timeline](../assets/upstream/fig0_liverua_architecture.png)
+
+[Architecture diagram PDF](../assets/upstream/fig0_liverua_architecture.pdf) · [Editable source](../assets/upstream/fig0_liverua_architecture.drawio) · [Method flow PNG](../assets/upstream/fig1_method_roadmap.png) · [Method flow PDF](../assets/upstream/fig1_method_roadmap.pdf) · [Editable method flow](../assets/upstream/fig1_method_roadmap.drawio)
+
 ## Why Decouple Instead of Feeding Streaming Video Into a Single Model?
 
 A natural alternative is to feed continuous 2–10 Hz camera frames directly into a turn-based code-generation RUA (such as `Fast-RUA`) or jointly fine-tune a unified single VLM for both streaming monitoring and multi-turn action code generation. Both hit structural conflicts confirmed empirically on our 186-clip (`1,220`-turn) + `64` 24K action-retention benchmark:

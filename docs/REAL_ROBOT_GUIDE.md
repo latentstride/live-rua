@@ -4,6 +4,8 @@
 
 ---
 
+![Upstream real-robot deployment and timing overview](../assets/upstream/fig5_real_robot_demo.png)
+
 ## 1. Hardware & Software Stack
 
 - **Robot**: Any 6-DoF tabletop manipulator + parallel gripper exposing joint/TCP pose commands at `20–100 Hz` via your vendor SDK.
