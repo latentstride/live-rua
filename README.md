@@ -87,42 +87,9 @@ Point `A100_ARCHIVE` to the authorized raw export with the manifest, scores, epi
 ---
 
 <a id="demos"></a>
-## Upstream LiveRUA Real-Robot Demos (1× Real-Time)
+## Upstream real-robot demonstrations
 
-All physical 6-DoF tabletop demonstrations below run **1× real-time** with **zero real-robot training frames**, using the exact LIBERO-trained `0.99%` Frozen-ViT LoRA monitor (`23.6 GB` BF16) + unmodified `Fast-RUA-27B-RL` (`31.1 GB` FP8) on dual 32 GB RTX 5090 GPUs.
-
-<p align="center">
-  <a href="https://github.com/boss-server-ops/LiveRUA/releases/download/v1.0-demos/LiveRUA_overview_with_cover.mp4">
-    <img src="assets/demos/overview_cover.jpg" alt="LiveRUA Full 3-Task Real-Robot Overview Reel (1x Real-Time)" width="82%"/>
-  </a><br/>
-  <strong><a href="https://github.com/boss-server-ops/LiveRUA/releases/download/v1.0-demos/LiveRUA_overview_with_cover.mp4">▶ Watch / Download Full 3-Task Overview Reel (1280×720 HD MP4, Audio, 30 MB)</a></strong><br/>
-  <sub><em>Complete 1× real-time showcase covering Coffee Scooping, Tabletop Chess Rollback, and Block Sorting Rule Switch (<a href="https://github.com/boss-server-ops/LiveRUA/releases/tag/v1.0-demos">All HD MP4 Assets on Release v1.0-demos</a>).</em></sub>
-</p>
-
-<table>
-  <tr>
-    <td align="center" width="33%">
-      <img src="assets/demos/demo1_coffee_scoop.gif" alt="Demo 1: Coffee Scooping Mid-Pour Redirect" width="100%"/><br/>
-      <strong>1. Coffee Scooping</strong><br/>
-      <sub>Triggers 0.2 s soft-settle in <code>229 ms</code> mid-pour with <strong>zero spilled beans</strong> &amp; <code>0/34</code> FPR (<code>30/30</code> trials).</sub><br/>
-      <a href="https://github.com/boss-server-ops/LiveRUA/releases/download/v1.0-demos/demo1_coffee_scoop.mp4">▶ Full HD MP4 (8.1 MB)</a>
-    </td>
-    <td align="center" width="33%">
-      <img src="assets/demos/demo2_xiangqi_rollback.gif" alt="Demo 2: Tabletop Chess Live Voice Stop & Rollback" width="100%"/><br/>
-      <strong>2. Tabletop Chess Rollback</strong><br/>
-      <sub>Mid-carry voice stop triggers soft-settle hold, safe return &amp; capture (<code>30/30</code> no drop).</sub><br/>
-      <a href="https://github.com/boss-server-ops/LiveRUA/releases/download/v1.0-demos/demo2_xiangqi_rollback.mp4">▶ Full HD MP4 + Audio (14.2 MB)</a>
-    </td>
-    <td align="center" width="33%">
-      <img src="assets/demos/demo3_sort_rule_switch.gif" alt="Demo 3: Block Sorting Mid-Execution Rule Switch" width="100%"/><br/>
-      <strong>3. Block Sorting Rule Switch</strong><br/>
-      <sub>Live shape→color rule switch &amp; basket recovery, <code>6/6</code> grasps (<code>30/30</code> trials, <code>0/30</code> FP).</sub><br/>
-      <a href="https://github.com/boss-server-ops/LiveRUA/releases/download/v1.0-demos/demo3_sort_rule_switch.mp4">▶ Full HD MP4 (11.3 MB)</a>
-    </td>
-  </tr>
-</table>
-
----
+The original LiveRUA authors published their [physical robot demonstrations](https://github.com/boss-server-ops/LiveRUA/releases/tag/v1.0-demos) with the upstream release. This repository’s measured results are the single-A100 LIBERO simulations above.
 
 ## Install and test
 
