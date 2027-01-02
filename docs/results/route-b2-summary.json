@@ -1,0 +1,1056 @@
+{
+  "source_commit": "c62107ab98eeb9d7e0d19d468f3ac0f3cf3fe68c",
+  "planned_episodes": 16,
+  "completed_episodes": 14,
+  "unmatched_episodes": [],
+  "by_speed": {
+    "0.045": {
+      "arms": {
+        "phase2_detect": {
+          "episodes": 3,
+          "terminal_approach": 0,
+          "servo_engage": 0,
+          "engaged_approaches": 0,
+          "servo_ticks": 0,
+          "nonzero_offset_ticks": 0,
+          "servo_fallback": 0,
+          "overruns": 0,
+          "closes": 3,
+          "holding_after_close": 3,
+          "episodes_with_holding": 3,
+          "task_success": 2,
+          "episodes_with_servo_ticks": {
+            "numerator": 0,
+            "denominator": 3,
+            "value": 0.0
+          },
+          "engagement_rate": {
+            "numerator": 0,
+            "denominator": 0,
+            "value": null
+          },
+          "overrun_rate": {
+            "numerator": 0,
+            "denominator": 0,
+            "value": null
+          },
+          "pre_close_tcp_xy_mm": {
+            "n": 3,
+            "p50": 76.866007472337,
+            "p90": 77.88540320929302,
+            "p95": 78.01282767641253,
+            "max": 78.14025214353202
+          },
+          "prior_100ms_tcp_xy_mm": {
+            "n": 6,
+            "p50": 76.81669904991551,
+            "p90": 78.15829422640581,
+            "p95": 78.16211010129896,
+            "max": 78.16592597619211
+          },
+          "control_ms": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "p95": null,
+            "max": null
+          },
+          "added_ms": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "p95": null,
+            "max": null
+          },
+          "holding_rate": {
+            "numerator": 3,
+            "denominator": 3,
+            "value": 1.0
+          },
+          "episode_holding_rate": {
+            "numerator": 3,
+            "denominator": 3,
+            "value": 1.0
+          },
+          "task_sr": {
+            "numerator": 2,
+            "denominator": 3,
+            "value": 0.6666666666666666
+          },
+          "fallback_reasons": {},
+          "candidate_reject_reasons": {
+            "servo_disabled": 3
+          }
+        },
+        "phase3_full": {
+          "episodes": 3,
+          "terminal_approach": 8,
+          "servo_engage": 7,
+          "engaged_approaches": 7,
+          "servo_ticks": 157,
+          "nonzero_offset_ticks": 129,
+          "servo_fallback": 7,
+          "overruns": 150,
+          "closes": 1,
+          "holding_after_close": 1,
+          "episodes_with_holding": 1,
+          "task_success": 0,
+          "episodes_with_servo_ticks": {
+            "numerator": 3,
+            "denominator": 3,
+            "value": 1.0
+          },
+          "engagement_rate": {
+            "numerator": 7,
+            "denominator": 8,
+            "value": 0.875
+          },
+          "overrun_rate": {
+            "numerator": 150,
+            "denominator": 157,
+            "value": 0.9554140127388535
+          },
+          "pre_close_tcp_xy_mm": {
+            "n": 1,
+            "p50": 28.295912794079044,
+            "p90": 28.295912794079044,
+            "p95": 28.295912794079044,
+            "max": 28.295912794079044
+          },
+          "prior_100ms_tcp_xy_mm": {
+            "n": 2,
+            "p50": 26.450048596827585,
+            "p90": 26.851566834829192,
+            "p95": 26.90175661457939,
+            "max": 26.951946394329592
+          },
+          "control_ms": {
+            "n": 157,
+            "p50": 176.57670800008418,
+            "p90": 402.19602379975186,
+            "p95": 412.87009080015196,
+            "max": 424.53193099981945
+          },
+          "added_ms": {
+            "n": 157,
+            "p50": 4.434605999904306,
+            "p90": 5.3336275997935445,
+            "p95": 5.675715999950626,
+            "max": 7.076019000123779
+          },
+          "holding_rate": {
+            "numerator": 1,
+            "denominator": 1,
+            "value": 1.0
+          },
+          "episode_holding_rate": {
+            "numerator": 1,
+            "denominator": 3,
+            "value": 0.3333333333333333
+          },
+          "task_sr": {
+            "numerator": 0,
+            "denominator": 3,
+            "value": 0.0
+          },
+          "fallback_reasons": {
+            "invalid_observation": 1,
+            "workspace_ik": 2,
+            "gripper_frozen": 1,
+            "stale_observation": 3
+          },
+          "candidate_reject_reasons": {
+            "invalid_observation": 1,
+            "no_recent_approach": 1,
+            "workspace_ik": 2,
+            "gripper_frozen": 1,
+            "stale_observation": 3,
+            "servo_stale_observation": 1
+          }
+        }
+      },
+      "matched_arms": {
+        "phase2_detect": {
+          "episodes": 3,
+          "terminal_approach": 0,
+          "servo_engage": 0,
+          "engaged_approaches": 0,
+          "servo_ticks": 0,
+          "nonzero_offset_ticks": 0,
+          "servo_fallback": 0,
+          "overruns": 0,
+          "closes": 3,
+          "holding_after_close": 3,
+          "episodes_with_holding": 3,
+          "task_success": 2,
+          "episodes_with_servo_ticks": {
+            "numerator": 0,
+            "denominator": 3,
+            "value": 0.0
+          },
+          "engagement_rate": {
+            "numerator": 0,
+            "denominator": 0,
+            "value": null
+          },
+          "overrun_rate": {
+            "numerator": 0,
+            "denominator": 0,
+            "value": null
+          },
+          "pre_close_tcp_xy_mm": {
+            "n": 3,
+            "p50": 76.866007472337,
+            "p90": 77.88540320929302,
+            "p95": 78.01282767641253,
+            "max": 78.14025214353202
+          },
+          "prior_100ms_tcp_xy_mm": {
+            "n": 6,
+            "p50": 76.81669904991551,
+            "p90": 78.15829422640581,
+            "p95": 78.16211010129896,
+            "max": 78.16592597619211
+          },
+          "control_ms": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "p95": null,
+            "max": null
+          },
+          "added_ms": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "p95": null,
+            "max": null
+          },
+          "holding_rate": {
+            "numerator": 3,
+            "denominator": 3,
+            "value": 1.0
+          },
+          "episode_holding_rate": {
+            "numerator": 3,
+            "denominator": 3,
+            "value": 1.0
+          },
+          "task_sr": {
+            "numerator": 2,
+            "denominator": 3,
+            "value": 0.6666666666666666
+          },
+          "fallback_reasons": {},
+          "candidate_reject_reasons": {
+            "servo_disabled": 3
+          }
+        },
+        "phase3_full": {
+          "episodes": 3,
+          "terminal_approach": 8,
+          "servo_engage": 7,
+          "engaged_approaches": 7,
+          "servo_ticks": 157,
+          "nonzero_offset_ticks": 129,
+          "servo_fallback": 7,
+          "overruns": 150,
+          "closes": 1,
+          "holding_after_close": 1,
+          "episodes_with_holding": 1,
+          "task_success": 0,
+          "episodes_with_servo_ticks": {
+            "numerator": 3,
+            "denominator": 3,
+            "value": 1.0
+          },
+          "engagement_rate": {
+            "numerator": 7,
+            "denominator": 8,
+            "value": 0.875
+          },
+          "overrun_rate": {
+            "numerator": 150,
+            "denominator": 157,
+            "value": 0.9554140127388535
+          },
+          "pre_close_tcp_xy_mm": {
+            "n": 1,
+            "p50": 28.295912794079044,
+            "p90": 28.295912794079044,
+            "p95": 28.295912794079044,
+            "max": 28.295912794079044
+          },
+          "prior_100ms_tcp_xy_mm": {
+            "n": 2,
+            "p50": 26.450048596827585,
+            "p90": 26.851566834829192,
+            "p95": 26.90175661457939,
+            "max": 26.951946394329592
+          },
+          "control_ms": {
+            "n": 157,
+            "p50": 176.57670800008418,
+            "p90": 402.19602379975186,
+            "p95": 412.87009080015196,
+            "max": 424.53193099981945
+          },
+          "added_ms": {
+            "n": 157,
+            "p50": 4.434605999904306,
+            "p90": 5.3336275997935445,
+            "p95": 5.675715999950626,
+            "max": 7.076019000123779
+          },
+          "holding_rate": {
+            "numerator": 1,
+            "denominator": 1,
+            "value": 1.0
+          },
+          "episode_holding_rate": {
+            "numerator": 1,
+            "denominator": 3,
+            "value": 0.3333333333333333
+          },
+          "task_sr": {
+            "numerator": 0,
+            "denominator": 3,
+            "value": 0.0
+          },
+          "fallback_reasons": {
+            "invalid_observation": 1,
+            "workspace_ik": 2,
+            "gripper_frozen": 1,
+            "stale_observation": 3
+          },
+          "candidate_reject_reasons": {
+            "invalid_observation": 1,
+            "no_recent_approach": 1,
+            "workspace_ik": 2,
+            "gripper_frozen": 1,
+            "stale_observation": 3,
+            "servo_stale_observation": 1
+          }
+        }
+      },
+      "paired": {
+        "pairs": 3,
+        "task_sr_wins": 0,
+        "task_sr_losses": 2,
+        "task_sr_ties": 1,
+        "mcnemar_exact_p_unadjusted": 0.5,
+        "episode_median_xy_on_minus_off_mm": {
+          "n": 1,
+          "p50": -49.84433934945298,
+          "p90": -49.84433934945298,
+          "p95": -49.84433934945298,
+          "max": -49.84433934945298
+        }
+      }
+    },
+    "0.08": {
+      "arms": {
+        "phase2_detect": {
+          "episodes": 4,
+          "terminal_approach": 0,
+          "servo_engage": 0,
+          "engaged_approaches": 0,
+          "servo_ticks": 0,
+          "nonzero_offset_ticks": 0,
+          "servo_fallback": 0,
+          "overruns": 0,
+          "closes": 7,
+          "holding_after_close": 2,
+          "episodes_with_holding": 2,
+          "task_success": 0,
+          "episodes_with_servo_ticks": {
+            "numerator": 0,
+            "denominator": 4,
+            "value": 0.0
+          },
+          "engagement_rate": {
+            "numerator": 0,
+            "denominator": 0,
+            "value": null
+          },
+          "overrun_rate": {
+            "numerator": 0,
+            "denominator": 0,
+            "value": null
+          },
+          "pre_close_tcp_xy_mm": {
+            "n": 7,
+            "p50": 99.45134229957287,
+            "p90": 137.25743282923614,
+            "p95": 155.84954203414725,
+            "max": 174.44165123905844
+          },
+          "prior_100ms_tcp_xy_mm": {
+            "n": 14,
+            "p50": 98.34750781249244,
+            "p90": 154.89985343930127,
+            "p95": 173.44906893390615,
+            "max": 173.97544609305712
+          },
+          "control_ms": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "p95": null,
+            "max": null
+          },
+          "added_ms": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "p95": null,
+            "max": null
+          },
+          "holding_rate": {
+            "numerator": 2,
+            "denominator": 7,
+            "value": 0.2857142857142857
+          },
+          "episode_holding_rate": {
+            "numerator": 2,
+            "denominator": 4,
+            "value": 0.5
+          },
+          "task_sr": {
+            "numerator": 0,
+            "denominator": 4,
+            "value": 0.0
+          },
+          "fallback_reasons": {},
+          "candidate_reject_reasons": {
+            "servo_disabled": 9,
+            "no_recent_approach": 2
+          }
+        },
+        "phase3_full": {
+          "episodes": 4,
+          "terminal_approach": 12,
+          "servo_engage": 9,
+          "engaged_approaches": 9,
+          "servo_ticks": 312,
+          "nonzero_offset_ticks": 196,
+          "servo_fallback": 9,
+          "overruns": 302,
+          "closes": 5,
+          "holding_after_close": 1,
+          "episodes_with_holding": 1,
+          "task_success": 0,
+          "episodes_with_servo_ticks": {
+            "numerator": 4,
+            "denominator": 4,
+            "value": 1.0
+          },
+          "engagement_rate": {
+            "numerator": 9,
+            "denominator": 12,
+            "value": 0.75
+          },
+          "overrun_rate": {
+            "numerator": 302,
+            "denominator": 312,
+            "value": 0.967948717948718
+          },
+          "pre_close_tcp_xy_mm": {
+            "n": 5,
+            "p50": 19.79739262730399,
+            "p90": 70.50276580134708,
+            "p95": 73.58851001355919,
+            "max": 76.67425422577129
+          },
+          "prior_100ms_tcp_xy_mm": {
+            "n": 6,
+            "p50": 62.12615415702501,
+            "p90": 82.12042656843244,
+            "p95": 82.93085086256036,
+            "max": 83.7412751566883
+          },
+          "control_ms": {
+            "n": 312,
+            "p50": 173.3454749999055,
+            "p90": 186.00841100014804,
+            "p95": 402.2774813498245,
+            "max": 418.5278940003627
+          },
+          "added_ms": {
+            "n": 312,
+            "p50": 2.5683535000098345,
+            "p90": 4.699334999850181,
+            "p95": 5.024390149924329,
+            "max": 6.332582000140974
+          },
+          "holding_rate": {
+            "numerator": 1,
+            "denominator": 5,
+            "value": 0.2
+          },
+          "episode_holding_rate": {
+            "numerator": 1,
+            "denominator": 4,
+            "value": 0.25
+          },
+          "task_sr": {
+            "numerator": 0,
+            "denominator": 4,
+            "value": 0.0
+          },
+          "fallback_reasons": {
+            "stale_observation": 4,
+            "invalid_observation": 2,
+            "gripper_frozen": 2,
+            "motion_limits": 1
+          },
+          "candidate_reject_reasons": {
+            "stale_observation": 4,
+            "invalid_observation": 2,
+            "no_recent_approach": 4,
+            "servo_gripper_frozen": 2,
+            "servo_stale_observation": 2,
+            "motion_limits": 1
+          }
+        }
+      },
+      "matched_arms": {
+        "phase2_detect": {
+          "episodes": 4,
+          "terminal_approach": 0,
+          "servo_engage": 0,
+          "engaged_approaches": 0,
+          "servo_ticks": 0,
+          "nonzero_offset_ticks": 0,
+          "servo_fallback": 0,
+          "overruns": 0,
+          "closes": 7,
+          "holding_after_close": 2,
+          "episodes_with_holding": 2,
+          "task_success": 0,
+          "episodes_with_servo_ticks": {
+            "numerator": 0,
+            "denominator": 4,
+            "value": 0.0
+          },
+          "engagement_rate": {
+            "numerator": 0,
+            "denominator": 0,
+            "value": null
+          },
+          "overrun_rate": {
+            "numerator": 0,
+            "denominator": 0,
+            "value": null
+          },
+          "pre_close_tcp_xy_mm": {
+            "n": 7,
+            "p50": 99.45134229957287,
+            "p90": 137.25743282923614,
+            "p95": 155.84954203414725,
+            "max": 174.44165123905844
+          },
+          "prior_100ms_tcp_xy_mm": {
+            "n": 14,
+            "p50": 98.34750781249244,
+            "p90": 154.89985343930127,
+            "p95": 173.44906893390615,
+            "max": 173.97544609305712
+          },
+          "control_ms": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "p95": null,
+            "max": null
+          },
+          "added_ms": {
+            "n": 0,
+            "p50": null,
+            "p90": null,
+            "p95": null,
+            "max": null
+          },
+          "holding_rate": {
+            "numerator": 2,
+            "denominator": 7,
+            "value": 0.2857142857142857
+          },
+          "episode_holding_rate": {
+            "numerator": 2,
+            "denominator": 4,
+            "value": 0.5
+          },
+          "task_sr": {
+            "numerator": 0,
+            "denominator": 4,
+            "value": 0.0
+          },
+          "fallback_reasons": {},
+          "candidate_reject_reasons": {
+            "servo_disabled": 9,
+            "no_recent_approach": 2
+          }
+        },
+        "phase3_full": {
+          "episodes": 4,
+          "terminal_approach": 12,
+          "servo_engage": 9,
+          "engaged_approaches": 9,
+          "servo_ticks": 312,
+          "nonzero_offset_ticks": 196,
+          "servo_fallback": 9,
+          "overruns": 302,
+          "closes": 5,
+          "holding_after_close": 1,
+          "episodes_with_holding": 1,
+          "task_success": 0,
+          "episodes_with_servo_ticks": {
+            "numerator": 4,
+            "denominator": 4,
+            "value": 1.0
+          },
+          "engagement_rate": {
+            "numerator": 9,
+            "denominator": 12,
+            "value": 0.75
+          },
+          "overrun_rate": {
+            "numerator": 302,
+            "denominator": 312,
+            "value": 0.967948717948718
+          },
+          "pre_close_tcp_xy_mm": {
+            "n": 5,
+            "p50": 19.79739262730399,
+            "p90": 70.50276580134708,
+            "p95": 73.58851001355919,
+            "max": 76.67425422577129
+          },
+          "prior_100ms_tcp_xy_mm": {
+            "n": 6,
+            "p50": 62.12615415702501,
+            "p90": 82.12042656843244,
+            "p95": 82.93085086256036,
+            "max": 83.7412751566883
+          },
+          "control_ms": {
+            "n": 312,
+            "p50": 173.3454749999055,
+            "p90": 186.00841100014804,
+            "p95": 402.2774813498245,
+            "max": 418.5278940003627
+          },
+          "added_ms": {
+            "n": 312,
+            "p50": 2.5683535000098345,
+            "p90": 4.699334999850181,
+            "p95": 5.024390149924329,
+            "max": 6.332582000140974
+          },
+          "holding_rate": {
+            "numerator": 1,
+            "denominator": 5,
+            "value": 0.2
+          },
+          "episode_holding_rate": {
+            "numerator": 1,
+            "denominator": 4,
+            "value": 0.25
+          },
+          "task_sr": {
+            "numerator": 0,
+            "denominator": 4,
+            "value": 0.0
+          },
+          "fallback_reasons": {
+            "stale_observation": 4,
+            "invalid_observation": 2,
+            "gripper_frozen": 2,
+            "motion_limits": 1
+          },
+          "candidate_reject_reasons": {
+            "stale_observation": 4,
+            "invalid_observation": 2,
+            "no_recent_approach": 4,
+            "servo_gripper_frozen": 2,
+            "servo_stale_observation": 2,
+            "motion_limits": 1
+          }
+        }
+      },
+      "paired": {
+        "pairs": 4,
+        "task_sr_wins": 0,
+        "task_sr_losses": 0,
+        "task_sr_ties": 4,
+        "mcnemar_exact_p_unadjusted": 1.0,
+        "episode_median_xy_on_minus_off_mm": {
+          "n": 4,
+          "p50": -55.91272603141173,
+          "p90": -24.15409287251821,
+          "p95": -22.436076547224708,
+          "max": -20.718060221931196
+        }
+      }
+    }
+  },
+  "overall": {
+    "phase2_detect": {
+      "episodes": 7,
+      "terminal_approach": 0,
+      "servo_engage": 0,
+      "engaged_approaches": 0,
+      "servo_ticks": 0,
+      "nonzero_offset_ticks": 0,
+      "servo_fallback": 0,
+      "overruns": 0,
+      "closes": 10,
+      "holding_after_close": 5,
+      "episodes_with_holding": 5,
+      "task_success": 2,
+      "episodes_with_servo_ticks": {
+        "numerator": 0,
+        "denominator": 7,
+        "value": 0.0
+      },
+      "engagement_rate": {
+        "numerator": 0,
+        "denominator": 0,
+        "value": null
+      },
+      "overrun_rate": {
+        "numerator": 0,
+        "denominator": 0,
+        "value": null
+      },
+      "pre_close_tcp_xy_mm": {
+        "n": 10,
+        "p50": 97.39231444770249,
+        "p90": 118.66532362432494,
+        "p95": 146.55348743169162,
+        "max": 174.44165123905844
+      },
+      "prior_100ms_tcp_xy_mm": {
+        "n": 20,
+        "p50": 95.89834634867222,
+        "p90": 118.36829015994631,
+        "p95": 173.20612562968262,
+        "max": 173.97544609305712
+      },
+      "control_ms": {
+        "n": 0,
+        "p50": null,
+        "p90": null,
+        "p95": null,
+        "max": null
+      },
+      "added_ms": {
+        "n": 0,
+        "p50": null,
+        "p90": null,
+        "p95": null,
+        "max": null
+      },
+      "holding_rate": {
+        "numerator": 5,
+        "denominator": 10,
+        "value": 0.5
+      },
+      "episode_holding_rate": {
+        "numerator": 5,
+        "denominator": 7,
+        "value": 0.7142857142857143
+      },
+      "task_sr": {
+        "numerator": 2,
+        "denominator": 7,
+        "value": 0.2857142857142857
+      },
+      "fallback_reasons": {},
+      "candidate_reject_reasons": {
+        "servo_disabled": 12,
+        "no_recent_approach": 2
+      }
+    },
+    "phase3_full": {
+      "episodes": 7,
+      "terminal_approach": 20,
+      "servo_engage": 16,
+      "engaged_approaches": 16,
+      "servo_ticks": 469,
+      "nonzero_offset_ticks": 325,
+      "servo_fallback": 16,
+      "overruns": 452,
+      "closes": 6,
+      "holding_after_close": 2,
+      "episodes_with_holding": 2,
+      "task_success": 0,
+      "episodes_with_servo_ticks": {
+        "numerator": 7,
+        "denominator": 7,
+        "value": 1.0
+      },
+      "engagement_rate": {
+        "numerator": 16,
+        "denominator": 20,
+        "value": 0.8
+      },
+      "overrun_rate": {
+        "numerator": 452,
+        "denominator": 469,
+        "value": 0.9637526652452025
+      },
+      "pre_close_tcp_xy_mm": {
+        "n": 6,
+        "p50": 24.046652710691518,
+        "p90": 68.95989369524102,
+        "p95": 72.81707396050615,
+        "max": 76.67425422577129
+      },
+      "prior_100ms_tcp_xy_mm": {
+        "n": 8,
+        "p50": 44.345914242838,
+        "p90": 81.47208713313009,
+        "p95": 82.60668114490919,
+        "max": 83.7412751566883
+      },
+      "control_ms": {
+        "n": 469,
+        "p50": 173.98210900000777,
+        "p90": 390.94146639999957,
+        "p95": 406.3739950001036,
+        "max": 424.53193099981945
+      },
+      "added_ms": {
+        "n": 469,
+        "p50": 2.7813550000246323,
+        "p90": 5.010019600194937,
+        "p95": 5.369661799977621,
+        "max": 7.076019000123779
+      },
+      "holding_rate": {
+        "numerator": 2,
+        "denominator": 6,
+        "value": 0.3333333333333333
+      },
+      "episode_holding_rate": {
+        "numerator": 2,
+        "denominator": 7,
+        "value": 0.2857142857142857
+      },
+      "task_sr": {
+        "numerator": 0,
+        "denominator": 7,
+        "value": 0.0
+      },
+      "fallback_reasons": {
+        "stale_observation": 7,
+        "invalid_observation": 3,
+        "gripper_frozen": 3,
+        "motion_limits": 1,
+        "workspace_ik": 2
+      },
+      "candidate_reject_reasons": {
+        "stale_observation": 7,
+        "invalid_observation": 3,
+        "no_recent_approach": 5,
+        "servo_gripper_frozen": 2,
+        "servo_stale_observation": 3,
+        "motion_limits": 1,
+        "workspace_ik": 2,
+        "gripper_frozen": 1
+      }
+    }
+  },
+  "overall_matched": {
+    "phase2_detect": {
+      "episodes": 7,
+      "terminal_approach": 0,
+      "servo_engage": 0,
+      "engaged_approaches": 0,
+      "servo_ticks": 0,
+      "nonzero_offset_ticks": 0,
+      "servo_fallback": 0,
+      "overruns": 0,
+      "closes": 10,
+      "holding_after_close": 5,
+      "episodes_with_holding": 5,
+      "task_success": 2,
+      "episodes_with_servo_ticks": {
+        "numerator": 0,
+        "denominator": 7,
+        "value": 0.0
+      },
+      "engagement_rate": {
+        "numerator": 0,
+        "denominator": 0,
+        "value": null
+      },
+      "overrun_rate": {
+        "numerator": 0,
+        "denominator": 0,
+        "value": null
+      },
+      "pre_close_tcp_xy_mm": {
+        "n": 10,
+        "p50": 97.39231444770249,
+        "p90": 118.66532362432494,
+        "p95": 146.55348743169162,
+        "max": 174.44165123905844
+      },
+      "prior_100ms_tcp_xy_mm": {
+        "n": 20,
+        "p50": 95.89834634867222,
+        "p90": 118.36829015994631,
+        "p95": 173.20612562968262,
+        "max": 173.97544609305712
+      },
+      "control_ms": {
+        "n": 0,
+        "p50": null,
+        "p90": null,
+        "p95": null,
+        "max": null
+      },
+      "added_ms": {
+        "n": 0,
+        "p50": null,
+        "p90": null,
+        "p95": null,
+        "max": null
+      },
+      "holding_rate": {
+        "numerator": 5,
+        "denominator": 10,
+        "value": 0.5
+      },
+      "episode_holding_rate": {
+        "numerator": 5,
+        "denominator": 7,
+        "value": 0.7142857142857143
+      },
+      "task_sr": {
+        "numerator": 2,
+        "denominator": 7,
+        "value": 0.2857142857142857
+      },
+      "fallback_reasons": {},
+      "candidate_reject_reasons": {
+        "servo_disabled": 12,
+        "no_recent_approach": 2
+      }
+    },
+    "phase3_full": {
+      "episodes": 7,
+      "terminal_approach": 20,
+      "servo_engage": 16,
+      "engaged_approaches": 16,
+      "servo_ticks": 469,
+      "nonzero_offset_ticks": 325,
+      "servo_fallback": 16,
+      "overruns": 452,
+      "closes": 6,
+      "holding_after_close": 2,
+      "episodes_with_holding": 2,
+      "task_success": 0,
+      "episodes_with_servo_ticks": {
+        "numerator": 7,
+        "denominator": 7,
+        "value": 1.0
+      },
+      "engagement_rate": {
+        "numerator": 16,
+        "denominator": 20,
+        "value": 0.8
+      },
+      "overrun_rate": {
+        "numerator": 452,
+        "denominator": 469,
+        "value": 0.9637526652452025
+      },
+      "pre_close_tcp_xy_mm": {
+        "n": 6,
+        "p50": 24.046652710691518,
+        "p90": 68.95989369524102,
+        "p95": 72.81707396050615,
+        "max": 76.67425422577129
+      },
+      "prior_100ms_tcp_xy_mm": {
+        "n": 8,
+        "p50": 44.345914242838,
+        "p90": 81.47208713313009,
+        "p95": 82.60668114490919,
+        "max": 83.7412751566883
+      },
+      "control_ms": {
+        "n": 469,
+        "p50": 173.98210900000777,
+        "p90": 390.94146639999957,
+        "p95": 406.3739950001036,
+        "max": 424.53193099981945
+      },
+      "added_ms": {
+        "n": 469,
+        "p50": 2.7813550000246323,
+        "p90": 5.010019600194937,
+        "p95": 5.369661799977621,
+        "max": 7.076019000123779
+      },
+      "holding_rate": {
+        "numerator": 2,
+        "denominator": 6,
+        "value": 0.3333333333333333
+      },
+      "episode_holding_rate": {
+        "numerator": 2,
+        "denominator": 7,
+        "value": 0.2857142857142857
+      },
+      "task_sr": {
+        "numerator": 0,
+        "denominator": 7,
+        "value": 0.0
+      },
+      "fallback_reasons": {
+        "stale_observation": 7,
+        "invalid_observation": 3,
+        "gripper_frozen": 3,
+        "motion_limits": 1,
+        "workspace_ik": 2
+      },
+      "candidate_reject_reasons": {
+        "stale_observation": 7,
+        "invalid_observation": 3,
+        "no_recent_approach": 5,
+        "servo_gripper_frozen": 2,
+        "servo_stale_observation": 3,
+        "motion_limits": 1,
+        "workspace_ik": 2,
+        "gripper_frozen": 1
+      }
+    }
+  },
+  "demos": {
+    "0.045": {
+      "file": "route_b2_moving_0.045_mps.gif",
+      "rendered_frames": 67,
+      "size": [
+        642,
+        400
+      ],
+      "servo_off_rgb_frames": 40,
+      "servo_on_rgb_frames": 56
+    },
+    "0.08": {
+      "file": "route_b2_moving_0.08_mps.gif",
+      "rendered_frames": 67,
+      "size": [
+        642,
+        400
+      ],
+      "servo_off_rgb_frames": 56,
+      "servo_on_rgb_frames": 56
+    }
+  }
+}

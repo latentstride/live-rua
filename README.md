@@ -75,6 +75,14 @@ Both pairs use held-out t8/s0, clean fixed on the left and Phase 3 full on the r
 | --- | --- |
 | ![Baseline and Phase 3 full at 0.045 m/s](assets/demos/moving_0.045_mps.gif) | ![Baseline and Phase 3 full at 0.08 m/s](assets/demos/moving_0.08_mps.gif) |
 
+### Route B-2 moving-target terminal servo
+
+A follow-up run on one A100 40 GB completed **14/16 episodes** with **7 complete pairs** (3 at 0.045 m/s and 4 at 0.08 m/s). The servo-off and servo-on arms logged **0** and **469** servo ticks. Task success was **2/7 → 0/7** across the observed episodes in each arm. [Episode results and paired analysis](docs/FINAL_RESULTS_REPORT.md#route-b2)
+
+![0.045 m/s servo off left and servo on right](assets/demos/route_b2_moving_0.045_mps.gif)
+
+![0.08 m/s servo off left and servo on right](assets/demos/route_b2_moving_0.08_mps.gif)
+
 ### Reproduce the analysis or rerun on A100
 
 ```bash

@@ -1,0 +1,17 @@
+episode,candidate_id,close_step,grasp_end_step,holding,pre_close_tcp_xy_mm
+heldout-libero_spatial_t8-s0-moving-0.08-phase3_full,8,138,152,False,4.444588794101521
+heldout-libero_spatial_t8-s0-moving-0.08-phase3_full,9,215,220,False,7.524896876266397
+seen-libero_spatial_t0-s0-moving-0.08-phase3_full,3,59,76,False,19.79739262730399
+seen-libero_spatial_t0-s0-moving-0.08-phase2_detect,4,113,127,False,99.45134229957287
+seen-libero_spatial_t1-s0-moving-0.08-phase3_full,7,155,169,False,61.24553316471075
+seen-libero_spatial_t1-s0-moving-0.08-phase2_detect,6,130,143,True,93.41703555526533
+heldout-libero_spatial_t8-s0-moving-0.08-phase2_detect,3,83,97,False,112.41934954635504
+heldout-libero_spatial_t8-s0-moving-0.08-phase2_detect,4,111,125,False,112.46795388935458
+heldout-libero_spatial_t8-s0-moving-0.08-phase2_detect,6,209,220,True,174.44165123905844
+heldout-libero_spatial_t8-s1-moving-0.08-phase3_full,4,114,123,True,76.67425422577129
+heldout-libero_spatial_t8-s1-moving-0.08-phase2_detect,6,141,155,False,98.30804713859054
+heldout-libero_spatial_t8-s1-moving-0.08-phase2_detect,7,179,193,False,96.47658175681443
+seen-libero_spatial_t0-s0-moving-0.045-phase3_full,3,62,74,True,28.295912794079044
+seen-libero_spatial_t0-s0-moving-0.045-phase2_detect,2,53,65,True,78.14025214353202
+seen-libero_spatial_t1-s0-moving-0.045-phase2_detect,2,64,76,True,54.04127373934496
+heldout-libero_spatial_t8-s0-moving-0.045-phase2_detect,2,73,85,True,76.866007472337

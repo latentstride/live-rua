@@ -75,6 +75,14 @@ flowchart LR
 | --- | --- |
 | ![0.045 m/s 基线和 Phase 3 完整版](assets/demos/moving_0.045_mps.gif) | ![0.08 m/s 基线和 Phase 3 完整版](assets/demos/moving_0.08_mps.gif) |
 
+### Route B-2 移动目标末段纠偏
+
+后续在单张 A100 40GB 上完成 **14/16 局**，共 **7 对**完整配对（0.045 m/s 3 对，0.08 m/s 4 对）。关闭臂记录 **0** 个伺服 tick，开启臂记录 **469** 个。两臂各自的 Task SR 为 **2/7 → 0/7**。 [逐局结果与配对分析](docs/FINAL_RESULTS_REPORT.md#route-b2)
+
+![0.045 m/s 纠偏开关分屏](assets/demos/route_b2_moving_0.045_mps.gif)
+
+![0.08 m/s 纠偏开关分屏](assets/demos/route_b2_moving_0.08_mps.gif)
+
 ### 本地复算与单卡重跑
 
 ```bash
