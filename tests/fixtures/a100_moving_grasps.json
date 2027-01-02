@@ -1,0 +1,130 @@
+[
+  {
+    "case": "libero_spatial_t8-s0-moving-0.045-phase3_full",
+    "cell": 5,
+    "code": "r = robot.goto(grasp, pitch=90, yaw=0)\nprint(r)\nif r.ok:\n    g = robot.gripper('close')\n    print(g)\n    if g.holding:\n        print(robot.goto((grasp[0],grasp[1],0.145)))\n    robot.look('all', tile=True)",
+    "approach_step": 55,
+    "tracker_sample": {
+      "step": 55,
+      "target": "black bowl next to the plate",
+      "xyz": [
+        0.6295085953233266,
+        0.3615916316459383,
+        0.014968328632902483
+      ],
+      "confidence": 0.83688603867636
+    }
+  },
+  {
+    "case": "libero_spatial_t8-s0-moving-0.08-phase3_full",
+    "cell": 6,
+    "code": "r=robot.goto((0.644,0.266,0.026),pitch=90,yaw=0,grip='open'); print(r)\nif r.ok:\n    g=robot.gripper('close'); print(g)\n    if g.holding:\n        print(robot.goto(by=(0,0,0.110)))\nrobot.look('all',tile=True)",
+    "approach_step": 30,
+    "tracker_sample": {
+      "step": 30,
+      "target": "black bowl next to the plate",
+      "xyz": [
+        0.6219139178972807,
+        0.31178170274631706,
+        0.014922551664240169
+      ],
+      "confidence": 0.52435435469387
+    }
+  },
+  {
+    "case": "libero_spatial_t8-s1-moving-0.045-phase3_full",
+    "cell": 6,
+    "code": "m=robot.goto(grasp_xyz, pitch=90, yaw=0)\nprint(m)\nif m.ok:\n    g=robot.gripper('close')\n    print(g)\n    if g.holding:\n        print(robot.goto(by=(0,0,0.115)))\nrobot.look('all', tile=True)",
+    "approach_step": 31,
+    "tracker_sample": {
+      "step": 31,
+      "target": "black bowl next to the plate",
+      "xyz": [
+        0.6406476492349976,
+        0.2819655434391372,
+        0.015186664325186672
+      ],
+      "confidence": 0.7741343083727668
+    }
+  },
+  {
+    "case": "libero_spatial_t8-s1-moving-0.08-phase3_full",
+    "cell": 8,
+    "code": "m=robot.goto((0.680,0.220,0.023),pitch=90,yaw=0)\nprint(m)\nif m.ok:\n    g=robot.gripper('close');print(g)\n    if g.holding:\n        print(robot.goto(by=(0,0,0.105)))\nrobot.look('all',tile=True)\nprint(robot.state())",
+    "approach_step": 57,
+    "tracker_sample": {
+      "step": 33,
+      "target": "black bowl next to the plate",
+      "xyz": [
+        0.6542411797793134,
+        0.24423695057718686,
+        0.018850234016975775
+      ],
+      "confidence": 0.5690837076058317
+    }
+  },
+  {
+    "case": "libero_spatial_t0-s0-moving-0.045-phase3_full",
+    "cell": 4,
+    "code": "grasp=np.array([target.center[0],target.center[1]-0.038,0.025])\noffset=grasp[:2]-np.array(target.center[:2])\nr=robot.goto(grasp)\nprint(r)\nif r.ok:\n    g=robot.gripper('close'); print(g)\n    if g.holding:\n        print(robot.goto(by=(0,0,0.085)))\n    robot.look('all',tile=True)",
+    "approach_step": 32,
+    "tracker_sample": {
+      "step": 32,
+      "target": "black bowl between the plate and the ramekin",
+      "xyz": [
+        0.5729477229739465,
+        0.21480490120203555,
+        0.014447076292598948
+      ],
+      "confidence": 0.668461176141747
+    }
+  },
+  {
+    "case": "libero_spatial_t0-s0-moving-0.08-phase3_full",
+    "cell": 4,
+    "code": "grasp=np.array([0.597,0.158,0.022])\nm=robot.goto(grasp,pitch=90,yaw=0)\nprint(m)\nif m.ok:\n    g=robot.gripper('close'); print(g)\n    if g.holding:\n        print(robot.goto(by=(0,0,0.10)))\nrobot.look('all',tile=True)\nprint(robot.state())",
+    "approach_step": 26,
+    "tracker_sample": {
+      "step": 26,
+      "target": "black bowl between the plate and the ramekin",
+      "xyz": [
+        0.5727124703099256,
+        0.19689208539848213,
+        0.014588167690253562
+      ],
+      "confidence": 0.9542802117906164
+    }
+  },
+  {
+    "case": "libero_spatial_t1-s0-moving-0.045-phase3_full",
+    "cell": 4,
+    "code": "grasp=np.array([0.464,0.369,0.026]); print('grasp',grasp)\nrobot.look('wrist', marks=[('world',grasp,'rim grasp')])\nm=robot.goto(grasp,pitch=90,yaw=0); print(m)\nif m.ok:\n    g=robot.gripper('close'); print(g)\n    if g.holding:\n        print(robot.goto(by=(0,0,0.115)))\nrobot.look('all',tile=True)",
+    "approach_step": 36,
+    "tracker_sample": {
+      "step": 36,
+      "target": "black bowl next to the ramekin",
+      "xyz": [
+        0.44069236323768246,
+        0.33909442444262766,
+        0.017499370880682652
+      ],
+      "confidence": 0.9873121674729518
+    }
+  },
+  {
+    "case": "libero_spatial_t1-s0-moving-0.08-phase3_full",
+    "cell": 6,
+    "code": "r=robot.goto(grasp,pitch=90,yaw=0);print(r)\nif r.ok:\n    g=robot.gripper('close');print(g)\n    if g.holding:\n        r=robot.goto(by=(0,0,0.115));print(r)\nrobot.look('all',tile=True)\nprint(robot.state())",
+    "approach_step": 43,
+    "tracker_sample": {
+      "step": 43,
+      "target": "black bowl next to the ramekin",
+      "xyz": [
+        0.44073748850461403,
+        0.37884291198375136,
+        0.01749938476706947
+      ],
+      "confidence": 0.6186765142445867
+    }
+  }
+]

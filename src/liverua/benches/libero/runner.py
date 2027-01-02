@@ -5,15 +5,12 @@ import argparse
 import json
 import os
 from pathlib import Path
-from typing import Any
-
-import numpy as np
 
 from liverua.benches.libero.context_window import bounded_ask
-from liverua.benches.libero.terminal import TERMINAL_MARK, mark_terminal_approaches
+from liverua.benches.libero.terminal import mark_terminal_approaches, unpack_terminal
 from liverua.interruptible import ORACLE_MODES, POLLING_MODES
 from liverua.observer import TRACKER_MODES, TRACKER_RATES
-from liverua.tracking.servo import FAST_LOOP_MODES, MAX_OFFSET_M
+from liverua.tracking.servo import FAST_LOOP_MODES
 
 FENCED_OPS = ("goto", "arc", "push_arc", "home", "gripper", "wait")
 
@@ -100,6 +97,7 @@ def main() -> None:
     from rua_harness.kernel.host import CallFailed
     from rua_harness.runtime.episode import Episode, Settings
 
+    mark_grasps = args.fast_loop_eval or args.evaluation_variant == "phase2_detect"
     _orig_check_module = _bench_session.check_module
     _orig_server_env = _bench_session.server_env
 
@@ -141,7 +139,6 @@ def main() -> None:
     class InterruptibleLiberoHost(LiberoHost):
         plan_epoch = None
         command_seq = 0
-        measured_target = None
 
         def begin_plan(self):
             status = self.session.call("fast_epoch")
@@ -150,13 +147,6 @@ def main() -> None:
 
                 raise GatewayError("Episode halted by human stop", "stopped")
             self.plan_epoch = status["epoch"]
-
-        def _measure(self, target, *, cams="auto"):
-            self.measured_target = None
-            measured = super()._measure(target, cams=cams)
-            if args.fast_loop_eval and measured.found and measured.center_xyz is not None:
-                self.measured_target = measured
-            return measured
 
         def _find(self, cam, text=None, *, at=None, points=None, labels=None, box=None):
             masks = super()._find(cam, text, at=at, points=points, labels=labels, box=box)
@@ -192,40 +182,34 @@ def main() -> None:
             dry_run=False,
         ):
             orig_call = self._call
-            captured: dict[str, Any] = {}
-            terminal = args.fast_loop_eval and isinstance(grip, tuple) and grip == (TERMINAL_MARK, None)
-            if terminal:
-                grip = None
+            terminal, grip = unpack_terminal(grip) if mark_grasps else (False, grip)
+            captured = {}
 
             def _wrapped_call(op, **kwargs):
-                measured = self.measured_target
-                if terminal and op == "goto" and measured is not None:
-                    label = measured.label
-                    declared = args.tracker_target
-                    position = kwargs["pose"][:3, 3]
-                    if ((not declared or declared.casefold() == label.casefold())
-                            and np.linalg.norm(position[:2] - measured.center_xyz[:2]) <= MAX_OFFSET_M):
-                        kwargs["terminal_target"] = declared or label
-                out = orig_call(op, **kwargs)
+                if op == "goto" and terminal:
+                    kwargs["ast_marked"] = True
+                reply = orig_call(op, **kwargs)
                 if op == "goto":
-                    captured["res"] = out.get("result", {})
-                return out
+                    captured.update(reply.get("result", {}))
+                return reply
 
             self._call = _wrapped_call
             try:
-                move = super()._goto(
-                    xyz=xyz, by=by, pitch=pitch, yaw=yaw, roll=roll, grip=grip, speed=speed, dry_run=dry_run
-                )
+                move = super()._goto(xyz=xyz, by=by, pitch=pitch, yaw=yaw, roll=roll, grip=grip,
+                                     speed=speed, dry_run=dry_run)
             finally:
                 self._call = orig_call
-
-            res = captured.get("res") or {}
-            if res.get("preempted") and not dry_run:
-                self._raise_preempt(res)
+            if captured.get("preempted") and not dry_run:
+                self._raise_preempt(captured)
             return move
 
+        def _move(self, res, target, angles, dry_run, rot=None):
+            # The pinned host compares the final TCP to the target to detect
+            # contact-induced base movement. Compare against the checked servo waypoint.
+            adjusted = res.get("servo_goal_xyz")
+            return super()._move(res, target if adjusted is None else adjusted, angles, dry_run, rot)
+
         def _raise_preempt(self, res):
-            self.measured_target = None
             sent = int(res.get("steps", 0)) - int(res.get("settled", 0))
             planned = int(res.get("planned_steps", max(1, sent)))
             pct = 100.0 * sent / max(1, planned)
@@ -298,7 +282,7 @@ def main() -> None:
                 self.gateway.ask = evaluated_ask
 
         def _cell(self, code):
-            return super()._cell(mark_terminal_approaches(code) if args.fast_loop_eval else code)
+            return super()._cell(mark_terminal_approaches(code) if mark_grasps else code)
 
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)

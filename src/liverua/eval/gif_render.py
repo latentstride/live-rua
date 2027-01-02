@@ -243,8 +243,8 @@ def _identity(clip):
 def render_pair(left: Clip, right: Clip, output: Path, *, source: str, fps: int = 8, width: int = 360,
                 max_frames: int = 140, max_bytes: int = 6_000_000) -> Path:
     """Align on elapsed simulation time, hold the shorter side and preserve both verdicts."""
-    if source not in SOURCES or (left.variant, right.variant) != VARIANTS:
-        raise ValueError("expected clean_fixed on the left and phase3_full on the right")
+    if source not in SOURCES or left.variant not in ("clean_fixed", "phase2_detect") or right.variant != "phase3_full":
+        raise ValueError("expected a baseline on the left and phase3_full on the right")
     if _identity(left) != _identity(right):
         raise ValueError("paired demo task, seed, condition and control period must agree")
     if not 1 <= fps <= 20 or not 160 <= width <= 640 or max_frames < 3 or max_bytes < 1:
@@ -285,7 +285,8 @@ def _encode(left, right, source, elapsed, width, count, palette):
                   font=font, fill=COLORS["muted"])
         for i, panel in enumerate(panels):
             x = margin + i * (width + gutter)
-            label = ("Clean fixed  |  baseline", "Phase 3 full  |  tracker + servo config")[i]
+            baseline_label = "Phase 2 detect  |  tracker" if left.variant == "phase2_detect" else "Clean fixed  |  baseline"
+            label = (baseline_label, "Phase 3 full  |  tracker + servo config")[i]
             draw.text((x, top - 14), label, font=font, fill=COLORS["ink"])
             panel.draw(canvas, x, top + 5, t, index == count, font)
         frames.append(canvas.quantize(colors=palette, method=Image.Quantize.FASTOCTREE, dither=Image.Dither.NONE))

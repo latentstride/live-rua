@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from config import Episode, Variant
 
@@ -127,3 +127,35 @@ def expand(plan: dict) -> tuple[list[PairedEpisode], list[list[PairedEpisode]]]:
     if sum(ep.demo for block in blocks for ep in block) != 2:
         raise ValueError("demo must name a paired case in Gate 2")
     return smoke, blocks
+
+
+
+def moving_servo_plan(plan: dict) -> tuple[dict, list[list[PairedEpisode]]]:
+    _, original = expand(plan)
+    route = plan["moving_servo"]
+    budget = route["budget"]
+    if (set(budget) != {"gate2_cu", "total_cu", "release_reserve_cu"}
+            or not all(type(v) in (int, float) and math.isfinite(v) and v > 0 for v in budget.values())
+            or budget["gate2_cu"] + budget["release_reserve_cu"] > budget["total_cu"]
+            or budget["total_cu"] > 8):
+        raise ValueError("moving servo route requires at most 8 CU including cleanup")
+    scenarios, variants = route["scenarios"], route["variants"]
+    if scenarios != ["moving-0.08", "moving-0.045"] or variants != ["phase3_full", "phase2_detect"]:
+        raise ValueError("expected the moving servo speed and variant pairs with full first")
+    blocks = []
+    demo = route["demo"]
+    for scenario in scenarios:
+        _, speed = SCENARIOS[scenario]
+        for block in original:
+            if block[0].speed != speed:
+                continue
+            by_variant = {ep.variant: ep for ep in block}
+            capture = (block[0].task, block[0].seed, scenario) == (demo["task"], demo["seed"], demo["scenario"])
+            blocks.append([replace(by_variant[variant], demo=capture) for variant in variants])
+    expected = {("libero_spatial_t0", 0), ("libero_spatial_t1", 0),
+                ("libero_spatial_t8", 0), ("libero_spatial_t8", 1)}
+    if (len(blocks) != 8 or any({(ep.task, ep.seed) for block in blocks for ep in block if ep.speed == speed}
+                               != expected for speed in (0.045, 0.08))
+            or sum(ep.demo for block in blocks for ep in block) != 2):
+        raise ValueError("moving servo route requires 16 paired episodes and one RGB demo pair")
+    return budget, blocks

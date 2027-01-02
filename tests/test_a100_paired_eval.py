@@ -46,6 +46,25 @@ def matrix():
     return json.loads((ROOT / "configs/a100_paired_eval.json").read_text())
 
 
+def test_moving_servo_matrix_and_first_episode_gate(colab, matrix):
+    budget, blocks = colab.plan.moving_servo_plan(matrix)
+    assert budget["total_cu"] == 8
+    eps = [ep for block in blocks for ep in block]
+    assert len(eps) == 16
+    assert {ep.speed for ep in eps} == {0.045, 0.08}
+    assert all([ep.variant for ep in block] == ["phase3_full", "phase2_detect"] for block in blocks)
+    assert eps[0].speed == 0.08
+    assert {(ep.task, ep.seed, ep.speed, ep.variant) for ep in eps if ep.demo} == {
+        ("libero_spatial_t8", 0, 0.08, "phase3_full"),
+        ("libero_spatial_t8", 0, 0.08, "phase2_detect"),
+    }
+    trace = dict(terminal_approaches=1, ticks=4, engaged_approaches=1)
+    assert colab.a100.servo_trigger_gate({"fast_loop": trace})["passed"]
+    for field in trace:
+        assert not colab.a100.servo_trigger_gate({"fast_loop": {**trace, field: 0}})["passed"]
+    assert not colab.a100.servo_trigger_gate({})["passed"]
+
+
 def test_frozen_matrix(colab, matrix):
     smoke, core = colab.plan.expand(matrix)
     assert len(smoke) == 11

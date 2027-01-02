@@ -41,6 +41,7 @@ class RobotTelemetry:
     finger_width_m: float | None = None
     holding: bool = False
     gripper_transition: bool = False
+    tool_axes: tuple[XYZ, XYZ, XYZ] | None = None
 
     def __post_init__(self):
         if self.tcp_xyz is not None and (len(self.tcp_xyz) != 3 or not all(map(isfinite, self.tcp_xyz))):

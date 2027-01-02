@@ -24,12 +24,20 @@ def agentview_calibration(camera: dict) -> Calibration:
     return Calibration(*map(float, parameters), np.asarray(camera["pose"]) @ _GL_FROM_OPTICAL)
 
 
-def robot_telemetry(arm: Any, fingers_still_m_s: float) -> RobotTelemetry:
+def robot_telemetry(arm: Any, fingers_still_m_s: float, *, track_between_fingers: bool = False) -> RobotTelemetry:
     goal = float(arm.grip_goal)
     width = max(0.0, float(arm.sim.finger_width()))
-    tcp = tuple(map(float, arm.sim.tcp()[:3, 3]))
+    pose = arm.sim.tcp()
+    tcp = tuple(map(float, pose[:3, 3]))
+    axes = tuple(tuple(map(float, axis)) for axis in pose[:3, :3].T) if track_between_fingers else None
     transition = abs(arm.level() - goal) > 1e-6 or arm.sim.finger_speed() >= fingers_still_m_s
-    return RobotTelemetry(tcp, goal, width, goal > 0 and width > 0.004, transition)
+    if not track_between_fingers:
+        return RobotTelemetry(tcp, goal, width, goal > 0 and width > 0.004, transition)
+    # The native goal is +1 closed and -1 open. A partial opening still has
+    # a nonzero empty gap, so compare with that gap before inferring contact.
+    half_stroke = 0.0425 if getattr(arm.sim, "embodiment", None) == "droid" else 0.04
+    empty_width = (1.0 - goal) * half_stroke
+    return RobotTelemetry(tcp, goal, width, goal > -0.9 and width > empty_width + 0.004, transition, axes)
 
 
 class AgentViewInput:

@@ -23,6 +23,12 @@
     "ablation_scenarios": ["moving-0.045", "moving-0.08"],
     "demo": {"task": "libero_spatial_t8", "seed": 0, "scenario": "moving-0.08", "variants": ["clean_fixed", "phase3_full"]}
   },
+  "moving_servo": {
+    "budget": {"gate2_cu": 7.75, "total_cu": 8, "release_reserve_cu": 0.25},
+    "scenarios": ["moving-0.08", "moving-0.045"],
+    "variants": ["phase3_full", "phase2_detect"],
+    "demo": {"task": "libero_spatial_t8", "seed": 0, "scenario": "moving-0.08"}
+  },
   "task_bindings": {
     "libero_spatial_t0": {
       "injection_target": "akita_black_bowl_1",

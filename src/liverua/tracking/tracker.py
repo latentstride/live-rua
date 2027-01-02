@@ -14,6 +14,7 @@ from .geometry import (
     BackgroundMotion,
     backproject,
     estimate_background_motion,
+    finger_depth_exclusion,
     gripper_exclusion,
     project,
     robust_depth,
@@ -258,7 +259,10 @@ class RGBDTracker:
             self._history.clear()
         if self._anchor is None and frame.roi is None:
             return self._missing(frame)
-        excluded = gripper_exclusion(frame.depth_m.shape, frame.calibration, frame.robot, self.config.tcp_padding_m)
+        if frame.calibration is not None and frame.robot.tcp_xyz is not None and frame.robot.tool_axes is not None:
+            excluded = finger_depth_exclusion(frame.depth_m, frame.calibration, frame.robot)
+        else:
+            excluded = gripper_exclusion(frame.depth_m.shape, frame.calibration, frame.robot, self.config.tcp_padding_m)
         levels = 3 if min(frame.depth_m.shape) >= 40 else 1
         images = pyramid(gray(frame.rgb), levels)
         visible = (self._seed(frame, images, excluded) if self._anchor is None

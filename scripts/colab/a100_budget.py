@@ -25,7 +25,7 @@ class Budget:
 
         used = sum(charge(row) for row in self.rows if row["gate"] == gate)
         total = sum(map(charge, self.rows))
-        return max(0.0, min(self.limits[f"gate{gate}_cu"] - used,
+        return max(0.0, min(self.limits.get(f"gate{gate}_cu", 0.0) - used,
                             self.limits["total_cu"] - self.limits["release_reserve_cu"] - total))
 
     def acquire(self, gate: int, started: float) -> dict:

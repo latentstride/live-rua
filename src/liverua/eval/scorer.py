@@ -186,13 +186,36 @@ def _fast_loop_score(rows: list[dict], start: dict, dt: float) -> dict:
     }
 
 
+def _grasp_candidates(rows: list[dict]) -> list[dict]:
+    candidates = {row["candidate_id"]: row for row in rows if row["kind"] == "grasp_candidate"}
+    return list(candidates.values())
+
+
+def _candidate_summary(candidates: list[dict]) -> dict:
+    return {
+        "candidates": len(candidates),
+        **{field: sum(row[field] for row in candidates)
+           for field in ("ast_marked", "terminal_approach", "servo_engage", "servo_ticks")},
+        **{field: percentiles(row[field] for row in candidates)
+           for field in ("pre_close_xy_mm", "pre_close_tcp_xy_mm")},
+        "close_measurements": {
+            field: sum(row["stage"] == "close" and row[field] is not None for row in candidates)
+            for field in ("pre_close_xy_mm", "pre_close_tcp_xy_mm")
+        },
+        "reject_reasons": dict(Counter(row["reject_reason"] for row in candidates if row["reject_reason"])),
+    }
+
+
 def _preclose_tcp_errors(rows: list[dict], dt: float) -> list[float]:
     """Common pre-close metric for control variants, including the fast loop off."""
     errors = []
     for grasp in rows:
-        if grasp["kind"] != "grasp" or "preclose_samples" not in grasp:
+        if grasp["kind"] != "grasp":
             continue
-        for sample in grasp["preclose_samples"]:
+        if grasp.get("pre_close_tcp_xy_mm") is not None:
+            errors.append(grasp["pre_close_tcp_xy_mm"] / 1000)
+            continue
+        for sample in grasp.get("preclose_samples", []):
             if 0 < (grasp["close_step"] - sample["sim_step"]) * dt <= 0.100000001:
                 error = np.asarray(sample["tcp_xyz"][:2]) - sample["reference_xyz"][:2]
                 errors.append(float(np.linalg.norm(error)))
@@ -308,7 +331,8 @@ def score_episode(directory: Path) -> dict[str, Any]:
         "moving_sample_available": moving_available,
         "injection_bound": start.get("target") is not None,
         **({"pregrasp_tcp_xy_m": _preclose_tcp_errors(rows, dt)}
-           if any("preclose_samples" in row for row in rows) else {}),
+           if any("preclose_samples" in row or row.get("pre_close_tcp_xy_mm") is not None for row in rows) else {}),
+        "grasp_candidates": _grasp_candidates(rows),
         "servo_engagements": sum(row["kind"] == "servo_engage" for row in rows),
         "grasps": sum(row["kind"] == "grasp" for row in rows),
         "distractors": sum(row.get("event_type") == "human_distractor" for row in rows),
@@ -346,6 +370,7 @@ def summarize(episodes: list[dict]) -> dict:
     fast = [ep["fast_loop"] for ep in episodes if "fast_loop" in ep]
     return {
         "episodes": n,
+        "grasp_candidates": _candidate_summary([row for ep in episodes for row in ep.get("grasp_candidates", [])]),
         "clean_tick_fpr": rate(counts("false_stop_ticks"), counts("clean_ticks")),
         "clean_episode_fpr": rate(counts("false_stop_episode"), counts("clean_episode")),
         "first_event_recall": rate(counts("first_event_hit"), positive),

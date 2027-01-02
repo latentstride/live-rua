@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 from a100_budget import Budget
-from a100_plan import expand
+from a100_plan import expand, moving_servo_plan
 from config import detect_gpu
 from manifest import identifier, load_json
 
@@ -38,19 +38,21 @@ def run_process(argv, deadline, *, env, log=None) -> None:
 
 def launch(source: Path, source_id: str, drive: Path, work: Path, run_id: str,
            rate: float, balance: float, started: float, token: str | None,
-           backend: str = "open_vocab_gdino_sam2") -> None:
+           backend: str = "open_vocab_gdino_sam2", *, moving_servo: bool = False) -> None:
     plan = source / "configs/a100_paired_eval.json"
     data = load_json(plan)
     expand(data)
+    limits = moving_servo_plan(data)[0] if moving_servo else data["budget"]
     root = drive / "results" / identifier(run_id)
     root.mkdir(parents=True, exist_ok=True)
     with (root / ".a100.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        budget = Budget(root / "cu-ledger.json", data["budget"], rate)
-        run_gates(source, source_id, drive, work, root, plan, budget, balance, started, token, backend)
+        budget = Budget(root / "cu-ledger.json", limits, rate)
+        run_gates(source, source_id, drive, work, root, plan, budget, balance, started, token, backend, moving_servo=moving_servo)
 
 
-def run_gates(source, source_id, drive, work, root, plan, budget, balance, started, token, backend):
+def run_gates(source, source_id, drive, work, root, plan, budget, balance, started, token, backend,
+              *, moving_servo=False):
     def status(gate):
         path = root / f"gate{gate}.json"
         return load_json(path).get("status") if path.is_file() else None
@@ -60,11 +62,16 @@ def run_gates(source, source_id, drive, work, root, plan, budget, balance, start
         return
     if status(1) in ("quality_failed", "infrastructure_failed"):
         raise RuntimeError("Inspect the recorded Gate 1 failure before starting a new run")
-    required = budget.remaining_cu(1) + budget.remaining_cu(2) + budget.limits["release_reserve_cu"]
+    if moving_servo and status(2) == "quality_failed":
+        raise RuntimeError("The first full servo episode failed its trigger gate")
+    stages = (2,) if moving_servo or status(1) == "passed" else (1, 2)
+    required = sum(budget.remaining_cu(stage) for stage in stages) + budget.limits["release_reserve_cu"]
     if not math.isfinite(balance) or required > balance - 30:
         raise ValueError("displayed CU balance must cover the remaining budget and the 30 CU floor")
     if (root / "manifest.json").exists():
         previous = load_json(root / "manifest.json")["config"]
+        if bool(previous.get("moving_servo")) != moving_servo:
+            raise ValueError("continuing a run requires the original matrix selection")
         if previous["source_id"] != source_id:
             raise ValueError("continuing a run requires the original source archive")
         if previous["perception_backend"] != backend:
@@ -88,7 +95,6 @@ def run_gates(source, source_id, drive, work, root, plan, budget, balance, start
     env.pop("HF_TOKEN", None)
     stamp = work / f".a100-bootstrap-{source_id}-{backend}"
     scripts = source / "scripts/colab"
-    stages = (2,) if status(1) == "passed" else (1, 2)
     for gate in stages:
         lease = budget.acquire(gate, started)
         print(f"Gate {gate} · reserve {lease['reserved_cu']:.2f} CU at {budget.rate:.2f} CU/h", flush=True)
@@ -102,7 +108,8 @@ def run_gates(source, source_id, drive, work, root, plan, budget, balance, start
             worker_env = {**env, **({"HF_TOKEN": token} if token else {})}
             run_process([work / "envs/policy/bin/python", scripts / "a100.py", "--source-id", source_id,
                          "--plan", plan, "--root", root, "--work", work, "--drive", drive,
-                         "--lease", Budget.stage_command(lease)], lease["deadline_unix"] - 8, env=worker_env)
+                         "--lease", Budget.stage_command(lease),
+                         *(["--moving-servo"] if moving_servo else [])], lease["deadline_unix"] - 8, env=worker_env)
             end_state = "passed"
         finally:
             budget.close(lease, end_state if end_state == "passed" else status(gate) or end_state)

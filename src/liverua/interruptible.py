@@ -21,7 +21,7 @@ from liverua.benches.libero.tracking_input import AgentViewInput, robot_telemetr
 from liverua.events import DynamicEventManager
 from liverua.observer import VISUAL_DRIFT_REASONS, LiveObserver, ObserverDecision, TrackingMonitor
 from liverua.tracking import DriftEvent, RobotTelemetry
-from liverua.tracking.servo import DT, TerminalServo
+from liverua.tracking.servo import CLOSE_RADIUS_M, DT, MAX_ALIGNMENT_STEPS, TerminalServo
 
 POLLING_MODES = ("upstream_exact", "clean_fixed")
 ORACLE_MODES = ("oracle", "oracle_sem")
@@ -189,7 +189,8 @@ def install_interruptible_arm(
         return pack, (time.perf_counter() - t0) * 1000
 
     def tracking_telemetry(fingers_still: float) -> RobotTelemetry:
-        robot = robot_telemetry(arm, fingers_still)
+        robot = robot_telemetry(arm, fingers_still, track_between_fingers=bool(
+            fast is not None and fast.approach is not None and fast.approach.moving))
         if tracking is not None and (fast is None or fast.vision is None) and (robot.holding or robot.gripper_transition):
             tracking.pause()
         return robot
@@ -218,14 +219,21 @@ def install_interruptible_arm(
                 base_from_link = arm.site_now()[0]
                 link_from_base = np.linalg.inv(base_from_link)
                 speed = float(np.clip(approach.speed, A.MIN_SPEED, A.ARM_SPEED))
-                servo = TerminalServo(fast.mode, approach.target, fast.command_epoch, primitive_id,
-                                      base_from_link @ path[-1], speed=speed,
-                                      acceleration=A.ARM_ACCEL * speed / A.ARM_SPEED,
-                                      check_pose=approach.check_pose)
-                if record is not None:
+                if approach.align and approach.servo is not None:
+                    servo = approach.servo
+                    servo.begin_alignment(primitive_id, base_from_link @ path[-1])
+                else:
+                    servo = TerminalServo(fast.mode, approach.target, fast.command_epoch, primitive_id,
+                                          base_from_link @ path[-1], speed=A.ARM_SPEED if approach.moving else speed,
+                                          acceleration=A.ARM_ACCEL if approach.moving else A.ARM_ACCEL * speed / A.ARM_SPEED,
+                                          check_pose=approach.check_pose, moving=approach.moving)
+                    approach.servo = servo
+                if approach.starts == 0 and record is not None:
                     record({"kind": "terminal_approach", "sim_step": int(arm.sim.steps),
                             "monotonic_s": time.monotonic(), "primitive_id": primitive_id,
-                            "target": approach.target, "epoch": fast.command_epoch})
+                            "target": approach.target, "epoch": fast.command_epoch,
+                            "candidate_id": approach.candidate_id, "ast_marked": approach.ast_marked})
+                approach.starts += 1
         active_servo = servo is not None and fast.mode != "off"
         async_monitor = servo is not None and fast.vision is not None
 
@@ -254,10 +262,17 @@ def install_interruptible_arm(
         def propose(pose, before, after, remaining):
             begin = time.perf_counter()
             robot = tracking_telemetry(A.FINGERS_STILL)
-            reach_s = max(remaining * DT, np.linalg.norm((base_from_link @ pose)[:3, 3] - robot.tcp_xyz) / speed)
+            reach_s = remaining * DT
+            if not approach.moving:
+                reach_s = max(reach_s, np.linalg.norm((base_from_link @ pose)[:3, 3] - robot.tcp_xyz) / speed)
             decision = servo.step(base_from_link @ pose, base_from_link @ before, base_from_link @ after,
                                   now_s=arm.sim.steps * DT, reach_close_s=reach_s + fast.close_s,
                                   snapshot=snapshot, robot=robot)
+            if approach.align:
+                approach.pre_close_xy_mm = None
+                if decision.observed_xy is not None:
+                    residual = np.asarray(robot.tcp_xyz[:2]) - decision.observed_xy
+                    approach.pre_close_xy_mm = 1000 * float(np.linalg.norm(residual))
             if fast.mode == "off" or decision.fallback or not any(decision.offset_xy):
                 corrected, following = pose, after
             else:
@@ -269,15 +284,20 @@ def install_interruptible_arm(
             return decision, corrected, following, (time.perf_counter() - begin) * 1000, robot
 
         def record_servo(decision, added_ms, elapsed_ms, robot, step):
+            approach.ticks += 1
+            approach.engages += int(decision.engaged)
+            approach.reject_reason = decision.fallback or servo.reject_reason
             if record is None:
                 return
             stamp = {"sim_step": int(arm.sim.steps), "control_step": step,
                      "monotonic_s": time.monotonic(), "primitive_id": primitive_id,
-                     "target": approach.target, "epoch": fast.command_epoch}
+                     "target": approach.target, "epoch": fast.command_epoch,
+                     "candidate_id": approach.candidate_id}
             observation = snapshot.observation if snapshot is not None else None
             estimate = snapshot.velocity if snapshot is not None else None
             record({"kind": "servo_tick", **stamp, "added_ms": added_ms, "control_ms": elapsed_ms,
                     "overrun": elapsed_ms > DT * 1000, "offset_xy_m": decision.offset_xy,
+                    "alignment": approach.align, "reject_reason": approach.reject_reason,
                     "intercept_xy_m": decision.intercept_xy, "tcp_xyz": robot.tcp_xyz,
                     "holding": robot.holding, "gripper_transition": robot.gripper_transition,
                     "observation_step": snapshot.seq if snapshot is not None and observation.fresh else None,
@@ -318,6 +338,8 @@ def install_interruptible_arm(
             robot = tracking_telemetry(A.FINGERS_STILL)
             pack, sensor_ms = observe_pack()
             send_tracking(pack, robot, arm.sim.steps, sensor_ms)
+            if approach is not None and approach.moving and fast.vision is not None:
+                fast.vision.wait_for_sample(int(arm.sim.steps))
 
         if static_open and not fuse and fast is None:
             # Keep the original open-loop controller and settle behavior in shadow.
@@ -535,7 +557,8 @@ def install_interruptible_arm(
         settled, stalled = 0, False
         if active_servo and not (preempted or terminal_preempt or blocked or stretched or jammed):
             nominal_goal = path[-1]
-            for _ in range(A.SETTLE_STEPS):
+            aligned = False
+            for _ in range(MAX_ALIGNMENT_STEPS if approach.align else A.SETTLE_STEPS):
                 if not alive:
                     break
                 fast.service_stop()
@@ -551,7 +574,8 @@ def install_interruptible_arm(
                         terminal_preempt = monitor.reason
                         break
                 lag_m, lag_r = arm._lag(goal_site)
-                if lag_m < arm.settle_tol[0] and lag_r < arm.settle_tol[1] and (not arm.settle_rest or arm.resting()):
+                if (not approach.align and lag_m < arm.settle_tol[0] and lag_r < arm.settle_tol[1]
+                        and (not arm.settle_rest or arm.resting())):
                     break
                 tick_start = time.perf_counter()
                 control_step = int(arm.sim.steps)
@@ -560,6 +584,12 @@ def install_interruptible_arm(
                     nominal_goal, nominal_goal, nominal_goal, 0)
                 if decision.fallback is not None:
                     terminal_preempt = "servo_" + decision.fallback
+                elif (approach.align and approach.pre_close_xy_mm is not None
+                      and approach.pre_close_xy_mm <= CLOSE_RADIUS_M * 1000
+                      and decision.intercept_xy is not None
+                      and np.linalg.norm(np.asarray(servo_robot.tcp_xyz[:2]) - decision.intercept_xy) <= CLOSE_RADIUS_M
+                      and not event_mgr.pending_utterances):
+                    approach.aligned = aligned = True
                 else:
                     alive = arm.step(arm.arm_command(actual_before, corrected, following))
                     terminal_preempt = fast.gate.reason(fast.command_epoch)
@@ -586,13 +616,16 @@ def install_interruptible_arm(
                             send_tracking(pack, tracking_telemetry(A.FINGERS_STILL), arm.sim.steps, sensor_ms)
                 record_servo(decision, added_ms, (time.perf_counter() - tick_start) * 1000,
                              servo_robot, control_step)
-                if terminal_preempt is not None:
+                if terminal_preempt is not None or aligned:
                     break
                 jammed = strain and arm.straining()
                 stretched, margin = arm._stretching(margin)
                 stretched = stretched and guard
                 if jammed or stretched:
                     break
+
+            if approach.align and not (aligned or terminal_preempt):
+                terminal_preempt = "servo_" + (approach.reject_reason or "alignment_timeout")
 
         if terminal_preempt is not None:
             preempted = True
@@ -688,6 +721,8 @@ def install_interruptible_arm(
             "gave_way_m": float(moved_gw),
             "err_m": float(err_m),
             "err_deg": float(np.degrees(err_r)),
+            **({"servo_goal_xyz": (base_from_link @ goal_site)[:3, 3].tolist()}
+               if active_servo and approach.moving and approach.engages else {}),
             "pose": now,
             "alive": alive,
         }

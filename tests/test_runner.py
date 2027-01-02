@@ -114,13 +114,16 @@ def test_phase3_planner_cell_keeps_terminal_binding_and_fences_old_epoch(tmp_pat
         def _call(self, op, **kwargs):
             return self.session.call(op, **kwargs)
 
-        def _measure(self, target, *, cams):
+        def _measure(self, target, *, cams="auto"):
             return SimpleNamespace(label=target, found=True, center_xyz=(0.4, 0., 0.07))
 
         def _goto(self, xyz, **kwargs):
             pose = np.eye(4)
             pose[:3, 3] = xyz
             return self._call("goto", pose=pose, **kwargs)
+
+        def _move(self, res, target, angles, dry_run, rot):
+            return np.asarray(target)
 
         def _look(self, cam):
             return None
@@ -163,8 +166,10 @@ def test_phase3_planner_cell_keeps_terminal_binding_and_fences_old_epoch(tmp_pat
             self._cell('robot.measure("block")\nrobot.goto((0.4, 0, 0.16))\n'
                        'robot.goto((0.4, 0, 0.07))\nrobot.gripper("close")')
             first, terminal, close = self.session.movements
-            assert "terminal_target" not in first[1]
-            assert terminal[1]["terminal_target"] == "block" and terminal[1]["grip"] is None
+            assert "ast_marked" not in first[1]
+            assert terminal[1]["ast_marked"] and terminal[1]["grip"] is None
+            np.testing.assert_allclose(self.session.host._move({"servo_goal_xyz": [0.54, 0, 0.07]},
+                                                                [0.4, 0, 0.07], None, False), [0.54, 0, 0.07])
             assert [step[1]["seq"] for step in (first, terminal, close)] == [1, 2, 3]
             self.session.gate.invalidate("human_redirect")
             with pytest.raises(RuntimeError, match="stale_epoch"):

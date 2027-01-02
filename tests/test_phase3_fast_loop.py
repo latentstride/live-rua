@@ -183,7 +183,7 @@ def test_delayed_monitor_result_does_not_survive_human_stop():
         fast.close()
 
 
-def test_only_explicit_adjacent_bound_grasp_is_tagged():
+def test_marks_grasp_approaches_without_touching_place_or_dry_run():
     code = (
         'robot.goto(above)\nrobot.goto(target.top)\nprint(robot.gripper("close"))\n'
         'robot.goto(place)\nrobot.gripper("open")\n'
@@ -192,7 +192,7 @@ def test_only_explicit_adjacent_bound_grasp_is_tagged():
         'robot.goto(other, grip="open")\nrobot.gripper(0)\n'
     )
     marked = terminal.mark_terminal_approaches(code)
-    assert marked.count(terminal.TERMINAL_MARK) == 1
+    assert marked.count(terminal.TERMINAL_MARK) == 3
     assert ast.unparse(ast.parse(marked).body[1]).startswith("robot.goto(target.top, grip=")
     assert terminal.mark_terminal_approaches("robot.goto(p)\nrobot.home()") == "robot.goto(p)\nrobot.home()"
 

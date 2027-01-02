@@ -15,7 +15,7 @@ import numpy as np
 from liverua.benches.libero.tracking_input import AgentViewInput
 from liverua.observer import LiveObserver, ObserverDecision, TrackingMonitor
 from liverua.tracking import DriftTick, RobotTelemetry, TargetROI
-from liverua.tracking.servo import EpochGate, ServoSnapshot
+from liverua.tracking.servo import CLOSE_LEAD_S, EpochGate, ServoSnapshot, TerminalServo
 from liverua.tracking.velocity import VelocityEstimator
 
 
@@ -64,6 +64,11 @@ class FastVision:
                 else:
                     self._request = request
                 self._condition.notify()
+
+    def wait_for_sample(self, step: int, timeout: float = 0.65) -> None:
+        with self._condition:
+            self._condition.wait_for(lambda: self._closed or
+                                     (self._latest is not None and self._latest.request.step >= step), timeout)
 
     def take(self) -> tuple[VisionResult | None, tuple[VisionResult, ...]]:
         with self._condition:
@@ -139,15 +144,27 @@ class FastVision:
             with self._condition:
                 if request.epoch == self._epoch:
                     self._latest = result
+                    self._condition.notify_all()
                     if drift.event is not None:
                         self._events.append(result)
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class Approach:
     target: str
     speed: float
     check_pose: Callable[[np.ndarray], bool]
+    moving: bool = False
+    ast_marked: bool = False
+    align: bool = False
+    aligned: bool = False
+    candidate_id: int | None = None
+    servo: TerminalServo | None = None
+    starts: int = 0
+    engages: int = 0
+    ticks: int = 0
+    reject_reason: str | None = None
+    pre_close_xy_mm: float | None = None
 
 
 @dataclass(slots=True)
@@ -170,7 +187,7 @@ class FastExecution:
         self.command_epoch = 0
         self.approach: Approach | None = None
         self.primitive_id = 0
-        self.close_s = 0.15  # Three control periods until a closure has been observed.
+        self.close_s = CLOSE_LEAD_S
         self._monitor_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="liverua-monitor")
         self._monitor: MonitorPoll | None = None
         self._stop_requested = False

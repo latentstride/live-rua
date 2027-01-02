@@ -39,8 +39,10 @@ from liverua.events import DynamicEventManager, DynamicEventSpec
 from liverua.interruptible import POLLING_MODES, InterruptMetrics, install_interruptible_arm
 from liverua.observer import TRACKER_MODES, TRACKER_RATES, LiveObserver, TrackingMonitor
 from liverua.tracking import TargetROI
-from liverua.tracking.servo import DT, FAST_LOOP_MODES
+from liverua.tracking.servo import CLOSE_LEAD_S, DT, FAST_LOOP_MODES
 
+MAX_GRASP_Z_M = 0.09
+MAX_GRASP_RISE_M = 0.035
 MOTION_OPS = ("goto", "arc", "push_arc", "home", "gripper", "wait")
 
 
@@ -64,6 +66,10 @@ class InterruptibleLiberoServer(BaseLiberoServer):
         self.demo_rgb: Path | None = None
         self._recorded_sim_step = None
         self.moving_primitive: int | None = None
+        self.grasp_candidate = None
+        self.candidate_seq = 0
+        self.tracker_target = ""
+        self.latest_tracker_tick = None
         self.preclose_samples: deque[dict] = deque(maxlen=ceil(0.1 / DT))
 
     def open(
@@ -104,12 +110,16 @@ class InterruptibleLiberoServer(BaseLiberoServer):
         self.observer = LiveObserver(**obs_dict)
         self.event_mgr = DynamicEventManager(self.sim, spec)
         self.moving_primitive = None
+        self.grasp_candidate = None
+        self.candidate_seq = 0
+        self.latest_tracker_tick = None
         self.preclose_samples.clear()
         self.polling_mode = os.environ.get("RT_POLLING_MODE", "upstream_exact")
         trace_path = os.environ.get("RT_TRACE_PATH")
         observer_target = os.environ.get("RT_OBSERVER_TARGET") or None
         tracker_spec = json.loads(os.environ.get("RT_TRACKER_SPEC_JSON", "{}"))
         tracker_mode = tracker_spec.get("mode", "off")
+        self.tracker_target = tracker_spec.get("target") or ""
         fast_mode = os.environ.get("RT_FAST_LOOP_MODE")
         if tracker_mode not in TRACKER_MODES:
             raise ValueError("unknown tracker mode")
@@ -237,6 +247,8 @@ class InterruptibleLiberoServer(BaseLiberoServer):
         fast = self.fast
         if fast is not None and fast.service_stop():
             self._record_human_stop()
+        if op in MOTION_OPS and op not in ("goto", "gripper"):
+            self.grasp_candidate = None
         if fast is None or op not in MOTION_OPS:
             return super().handle(op, args)
         if fast.halted:
@@ -244,6 +256,7 @@ class InterruptibleLiberoServer(BaseLiberoServer):
         args = dict(args)
         epoch, seq = args.pop("epoch", None), args.pop("seq", None)
         if not fast.gate.accept(epoch, seq):
+            self.grasp_candidate = None
             return self._stale_reply()
         fast.command_epoch = epoch
         reply = super().handle(op, args)
@@ -286,47 +299,151 @@ class InterruptibleLiberoServer(BaseLiberoServer):
             return False
         return bool(reach.get("ok") and reach.get("limit_margin", 0.) > 0.)
 
-    def op_goto(self, pose, grip=None, dry_run=False, check=True, speed=None, terminal_target=None) -> dict:
-        robot = self.robot
-        fast = self.fast
-        if fast is None or not isinstance(terminal_target, str) or not terminal_target or dry_run or grip is not None:
+    def _new_candidate(self, ast_marked: bool, speed=None) -> Approach:
+        self.candidate_seq += 1
+        target = self.tracker_target or (self.tracking_input.target if self.tracking_input is not None else "")
+        return Approach(target, A.ARM_SPEED if speed is None else float(speed), self._check_servo_pose,
+                        moving=True, ast_marked=ast_marked, candidate_id=self.candidate_seq)
+
+    def _grasp_rejection(self, robot: Any, xyz: np.ndarray, grip) -> str | None:
+        if self.event_mgr.spec.mode != "moving_target" or self.event_mgr.spec.speed <= 0:
+            return "scenario"
+        if xyz[2] > MAX_GRASP_Z_M or xyz[2] - robot.tcp_xyz[2] > MAX_GRASP_RISE_M:
+            return "not_grasp_height"
+        if robot.holding:
+            return "holding"
+        if grip is not None and grip <= 0.05:
+            return "inline_close"
+        if self.fast is None or self.fast.mode == "off":
+            return "servo_disabled"
+        if self.fast.vision is None:
+            return "tracking_disabled"
+        return None
+
+    def _candidate_trace(self, candidate: Approach, stage: str, *, tcp_error=None) -> None:
+        if self.trace is not None:
+            self._record({"kind": "grasp_candidate", "stage": stage, "sim_step": int(self.sim.steps),
+                          "monotonic_s": time.monotonic(), "candidate_id": candidate.candidate_id,
+                          "target": candidate.target, "ast_marked": candidate.ast_marked,
+                          "terminal_approach": int(candidate.starts > 0), "servo_engage": candidate.engages,
+                          "servo_ticks": candidate.ticks, "pre_close_xy_mm": candidate.pre_close_xy_mm,
+                          "pre_close_tcp_xy_mm": tcp_error, "reject_reason": candidate.reject_reason})
+
+    def op_goto(self, pose, grip=None, dry_run=False, check=True, speed=None, ast_marked=False) -> dict:
+        if dry_run or (not ast_marked and self.fast is None and
+                       (self.trace is None or self.event_mgr.spec.mode != "moving_target")):
             return super().op_goto(pose, grip, dry_run, check, speed)
-        # Scope the annotation to the main checked path. Recovery moves must not inherit it.
-        follow = robot.follow
-        approach = Approach(terminal_target, A.ARM_SPEED if speed is None else float(speed), self._check_servo_pose)
+        self.grasp_candidate = None
+        robot = self.robot
+        telemetry = robot_telemetry(robot, A.FINGERS_STILL,
+                                    track_between_fingers=self.event_mgr.spec.mode == "moving_target")
+        tool_pose = np.asarray(pose)
+        if tool_pose.shape != (4, 4):
+            return super().op_goto(pose, grip, dry_run, check, speed)
+        xyz = tool_pose[:3, 3]
+        candidate = self._new_candidate(ast_marked, speed)
+        reason = self._grasp_rejection(telemetry, xyz, grip)
+        candidate.reject_reason = reason or ("target_unbound" if not candidate.target else None)
+        if not ast_marked or candidate.reject_reason:
+            result = super().op_goto(pose, grip, dry_run, check, speed)
+        else:
+            follow = robot.follow
 
-        def terminal_follow(path, start, guard=True, strain=True):
-            fast.approach = approach if guard and strain else None
+            def terminal_follow(path, start, guard=True, strain=True):
+                self.fast.approach = candidate if guard and strain else None
+                try:
+                    return follow(path, start, guard=guard, strain=strain)
+                finally:
+                    self.fast.approach = None
+
+            robot.follow = terminal_follow
             try:
-                return follow(path, start, guard=guard, strain=strain)
+                result = super().op_goto(pose, grip, dry_run, True, speed)
             finally:
-                fast.approach = None
+                robot.follow = follow
 
-        robot.follow = terminal_follow
-        try:
-            return super().op_goto(pose, grip, dry_run, True, speed)
-        finally:
-            robot.follow = follow
+        motion = result.get("result", result)
+        if candidate.reject_reason is None and not motion.get("reached"):
+            candidate.reject_reason = motion.get("preempt_reason") or (
+                "approach_incomplete" if motion.get("moved") else "nominal_unreachable")
+        if ast_marked:
+            self._candidate_trace(candidate, "approach")
+        if motion.get("reached") and reason in (None, "servo_disabled", "tracking_disabled"):
+            epoch = self.fast.command_epoch if self.fast is not None else None
+            self.grasp_candidate = (epoch, int(self.sim.steps), candidate)
+        return result
 
     def op_gripper(self, opening) -> dict:
+        candidate_info = self.grasp_candidate
+        self.grasp_candidate = None
         moving_eval = self.trace is not None and self.event_mgr.spec.mode == "moving_target"
-        closing = (self.fast is not None or moving_eval) and float(opening) <= 0.05 and self.robot.level() < 0.9
+        closing = float(opening) <= 0.05 and (self.fast is not None or moving_eval)
+        if not closing:
+            return super().op_gripper(opening)
+
+        robot = self.robot
+        telemetry = robot_telemetry(robot, A.FINGERS_STILL,
+                                    track_between_fingers=self.event_mgr.spec.mode == "moving_target")
+        epoch = self.fast.command_epoch if self.fast is not None else None
+        before = int(self.sim.steps)
+        recent = candidate_info is not None and candidate_info[:2] == (epoch, before)
+        if recent:
+            candidate = candidate_info[2]
+        else:
+            candidate = self._new_candidate(False)
+            candidate.reject_reason = "no_recent_approach"
+        if self.sim.over or telemetry.holding:
+            candidate.reject_reason = "episode_over" if self.sim.over else "holding"
+        elif recent and self.fast is not None:
+            reason = self._grasp_rejection(telemetry, np.asarray(telemetry.tcp_xyz), None)
+            if reason is None and candidate.target:
+                candidate.align = True
+                self.fast.approach = candidate
+                try:
+                    _, start = robot.site_now()
+                    alignment = robot.follow([start], start)
+                finally:
+                    self.fast.approach = None
+                if not candidate.aligned or alignment.get("preempted"):
+                    if not alignment.get("preempted"):
+                        self.fast.stop("servo_alignment_blocked")
+                        alignment.update(preempted=True, preempt_reason="servo_alignment_blocked")
+                    candidate.reject_reason = alignment["preempt_reason"]
+                    self._candidate_trace(candidate, "close_rejected")
+                    return self._reply(alignment)
+            else:
+                candidate.reject_reason = reason or "target_unbound"
         start_step = int(self.sim.steps)
-        preclose = list(self.preclose_samples) if closing and moving_eval else None
+        preclose = list(self.preclose_samples) if moving_eval else None
+        tcp_error = None
+        if moving_eval and (truth := self.event_mgr.target_world_pos()) is not None:
+            reference = (self.sim.to_start @ np.r_[truth, 1.])[:2]
+            tcp_error = 1000 * float(np.linalg.norm(self.sim.tcp()[:2, 3] - reference))
+            tick = self.latest_tracker_tick
+            if candidate.pre_close_xy_mm is None and tick is not None and tick["target"] == candidate.target:
+                sample_step = tick.get("sample_step", tick["sim_step"])
+                if 0 <= start_step - sample_step <= 2:
+                    candidate.pre_close_xy_mm = 1000 * float(
+                        np.linalg.norm(self.sim.tcp()[:2, 3] - tick["p_world"][:2]))
+        self._candidate_trace(candidate, "close", tcp_error=tcp_error)
+        was_open = robot.level() < 0.9
         reply = super().op_gripper(opening)
-        if (closing and self.trace is not None
-                and (self.fast is None or self.fast.gate.reason(self.fast.command_epoch) is None)):
-            robot = robot_telemetry(self.robot, A.FINGERS_STILL)
+        if (self.trace is not None and was_open
+                and (self.fast is None or self.fast.gate.reason(epoch) is None)):
+            final_robot = robot_telemetry(robot, A.FINGERS_STILL)
             close_s = (int(self.sim.steps) - start_step) * DT
-            if self.fast is not None and close_s > 0 and not robot.gripper_transition:
-                self.fast.close_s = close_s
+            if self.fast is not None and close_s > 0 and not final_robot.gripper_transition:
+                # First rim contact occurs before the fingers finish the full squeeze.
+                self.fast.close_s = min(CLOSE_LEAD_S, close_s / 2)
             self._record({"kind": "grasp", "sim_step": int(self.sim.steps), "close_step": start_step,
                           "monotonic_s": time.monotonic(), "primitive_id": (self.fast.primitive_id if self.fast is not None
                                                                            else self.moving_primitive),
-                          "holding": robot.holding and not robot.gripper_transition, "close_s": close_s,
-                          "tcp_xyz": robot.tcp_xyz,
+                          "candidate_id": candidate.candidate_id,
+                          "pre_close_xy_mm": candidate.pre_close_xy_mm, "pre_close_tcp_xy_mm": tcp_error,
+                          "holding": final_robot.holding and not final_robot.gripper_transition, "close_s": close_s,
+                          "tcp_xyz": final_robot.tcp_xyz,
                           **({"preclose_samples": preclose} if preclose is not None else {}),
-                          **({"epoch": self.fast.command_epoch} if self.fast is not None else {})})
+                          **({"epoch": epoch} if self.fast is not None else {})})
         return reply
 
     def op_home(self) -> dict:
@@ -349,6 +466,10 @@ class InterruptibleLiberoServer(BaseLiberoServer):
             self.robot.follow = follow
 
     def _record(self, payload: dict[str, Any]) -> None:
+        if (payload["kind"] == "tracker_tick" and payload.get("p_world") is not None
+                and payload.get("age_s") == 0 and not payload.get("occluded")
+                and not payload.get("needs_reacquire")):
+            self.latest_tracker_tick = payload
         if payload["kind"] == "moving_sample":
             self.moving_primitive = payload["primitive_id"]
             # Legacy Phase 3 metric streams still use the injection samples.

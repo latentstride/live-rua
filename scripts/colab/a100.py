@@ -16,7 +16,7 @@ from statistics import median
 
 import config as cfg
 from a100_budget import StageClock
-from a100_plan import VARIANTS, expand
+from a100_plan import VARIANTS, expand, moving_servo_plan
 from manifest import Manifest, load_json, write_json
 from models import (
     MERGED_MONITOR,
@@ -29,6 +29,7 @@ from models import (
 from phase1 import execute_episode, probe, runtime_env, start_service, stopped, sync_session
 from services import Supervisor, log_has_oom, sam_command, vllm_command
 
+from liverua.eval.gif_render import load_clip, render_pair
 from liverua.eval.scorer import markdown, paired_comparison, score_episode, score_groups
 
 SOURCE = Path(__file__).resolve().parents[2]
@@ -50,23 +51,37 @@ def gate1_checks(scores: list[dict]) -> dict:
             "injections_observed": dynamic, "oom": 0, "timeouts": 0}
 
 
-def score_run(root: Path, matrix, phase: str) -> list[dict]:
+def score_run(root: Path, matrix, phase: str, *, baseline_variant="clean_fixed") -> list[dict]:
     scores = [score_episode(path) for ep in matrix if (path := root / "episodes" / ep.id).is_dir()]
     groups = score_groups(scores)
     by_variant = {name: [row for row in scores if row.get("evaluation_variant") == name] for name in VARIANTS}
-    baseline = by_variant["clean_fixed"]
+    baseline = by_variant[baseline_variant]
     paired = {}
     for name, items in by_variant.items():
-        if name in ("clean_fixed", "open_loop") or not items:
+        if name in (baseline_variant, "open_loop") or not items:
             continue
         # Ablations are pre-registered only on the two moving conditions.
         keys = {(row["scenario"], row["speed_m_s"], row["cohort"]) for row in items}
         comparison = [row for row in baseline if (row["scenario"], row["speed_m_s"], row["cohort"]) in keys]
         paired[name] = paired_comparison(items, comparison)
-    write_json(root / f"{phase}-score.json", {"episodes": scores, "groups": groups, "paired_vs_clean_fixed": paired})
+    write_json(root / f"{phase}-score.json", {"episodes": scores, "groups": groups, f"paired_vs_{baseline_variant}": paired})
     report = root / f"{phase}-score.md"
     report.write_text(markdown(groups), encoding="utf-8")
     return scores
+
+
+def servo_trigger_gate(score: dict) -> dict:
+    fast = score.get("fast_loop", {})
+    approaches, ticks, engaged = (fast.get(field, 0) for field in ("terminal_approaches", "ticks", "engaged_approaches"))
+    return {"passed": min(approaches, ticks, engaged) > 0, "terminal_approach": approaches,
+            "servo_tick": ticks, "servo_engage": engaged}
+
+
+def render_servo_demo(root: Path, matrix) -> None:
+    demos = {ep.variant: root / "episodes" / ep.id for ep in matrix if ep.demo}
+    source = "measured"
+    render_pair(load_clip(demos["phase2_detect"], source=source), load_clip(demos["phase3_full"], source=source),
+                root / "moving-servo-demo.gif", source=source)
 
 
 def choose_backend(root: Path, token: str | None) -> str:
@@ -91,10 +106,14 @@ def check_logs(logs: Path) -> None:
 
 def run(args) -> bool:
     plan = load_json(args.plan)
+    moving_servo = getattr(args, "moving_servo", False)
     smoke, blocks = expand(plan)
+    if moving_servo:
+        _, blocks = moving_servo_plan(plan)
+    baseline_variant = "phase2_detect" if moving_servo else "clean_fixed"
     gate = args.lease["gate"]
     clock = StageClock(args.lease)
-    if gate not in (1, 2) or clock.remaining_seconds() <= 0:
+    if gate not in ((2,) if moving_servo else (1, 2)) or clock.remaining_seconds() <= 0:
         raise ValueError("no active A100 gate budget")
     gpu = cfg.detect_gpu(subprocess.check_output([
         "nvidia-smi", "--query-gpu=name,memory.total,driver_version,uuid", "--format=csv,noheader,nounits",
@@ -114,6 +133,7 @@ def run(args) -> bool:
     models = [cfg.PLANNER, cfg.MONITOR, cfg.LORA, *([cfg.SAM] if backend == "sam3" else [cfg.GDINO, cfg.SAM2])]
     metadata = {
         "source_id": args.source_id, "a100_plan": plan, "polling_mode": "clean_fixed",
+        **({"moving_servo": True} if moving_servo else {}),
         "perception_backend": backend, "perception_device": device, "gpu_preset": gpu.preset,
         "planner_precision": "bf16" if gpu.preset == "a100_80g" else "fp8_weights_bf16_kv",
         "monitor_precision": "bf16_merged_lora" if merged_monitor else "bf16_lora",
@@ -124,7 +144,7 @@ def run(args) -> bool:
         "variants": {name: asdict(variant) for name, variant in VARIANTS.items()},
     }
     manifest = Manifest(args.root, metadata)
-    if gate == 2:
+    if gate == 2 and not moving_servo:
         if not all(manifest.recover(ep.id, ep.spec()) for ep in smoke):
             raise RuntimeError("Gate 1 artifacts must pass integrity checks before Gate 2")
         if not gate1_checks(score_run(args.root, smoke, "gate1"))["passed"]:
@@ -135,9 +155,18 @@ def run(args) -> bool:
     manifest.save()
     pending = {ep.id for ep in matrix if not manifest.recover(ep.id, ep.spec())}
     receipt = args.root / f"gate{gate}.json"
+    first_full = matrix[0].id if moving_servo else None
+    quality = {}
+    if moving_servo and first_full not in pending:
+        quality = servo_trigger_gate(score_episode(args.root / "episodes" / first_full))
+        if not quality["passed"]:
+            write_json(receipt, clock.report("quality_failed", **quality))
+            return False
     if not pending:
-        scores = score_run(args.root, matrix, f"gate{gate}")
-        checks = gate1_checks(scores) if gate == 1 else {"passed": True}
+        scores = score_run(args.root, matrix, f"gate{gate}", baseline_variant=baseline_variant)
+        checks = gate1_checks(scores) if gate == 1 else quality or {"passed": True}
+        if moving_servo:
+            render_servo_demo(args.root, matrix)
         write_json(receipt, clock.report("passed" if checks["passed"] else "quality_failed", **checks))
         return checks["passed"]
 
@@ -149,9 +178,8 @@ def run(args) -> bool:
         ep.id: manifest.data["episodes"][ep.id]["wall_s"] for ep in matrix if ep.id not in pending
     }
     static_rt = [manifest.data["episodes"][ep.id]["wall_s"] for ep in smoke
-                 if gate == 2 and ep.variant == "clean_fixed"]
+                 if gate == 2 and not moving_servo and ep.variant == "clean_fixed"]
     provisional_seconds = max(45., 1.15 * median(static_rt)) if static_rt else 95.
-    quality = {}
     status = "interrupted"
     started = time.monotonic()
     sv = Supervisor(gpu, logs, clock.deadline, runtime_env(args.work))
@@ -201,10 +229,17 @@ def run(args) -> bool:
                     observations[ep.id] = manifest.data["episodes"][ep.id]["wall_s"]
                     sync_session(logs, session_drive, sv, started)
                     write_json(session_drive / "budget.json", clock.report("running", pending=len(pending)))
+                    if ep.id == first_full:
+                        quality = servo_trigger_gate(score_episode(args.root / "episodes" / first_full))
+                        if not quality["passed"]:
+                            status = "quality_failed"
+                            return False
             if gate == 1:
                 quality = gate1_checks(score_run(args.root, smoke, "gate1"))
                 status = "passed" if quality["passed"] else "quality_failed"
             else:
+                if moving_servo:
+                    render_servo_demo(args.root, matrix)
                 status = "passed"
     except TimeoutError:
         if status != "budget_paused":
@@ -218,7 +253,7 @@ def run(args) -> bool:
         report = clock.report(status, pending=len(pending), **quality)
         write_json(session_drive / "budget.json", report)
         write_json(receipt, report)
-        score_run(args.root, matrix, f"gate{gate}")
+        score_run(args.root, matrix, f"gate{gate}", baseline_variant=baseline_variant)
     return status == "passed"
 
 
@@ -228,5 +263,6 @@ if __name__ == "__main__":
         parser.add_argument(f"--{name}", type=Path, required=True)
     parser.add_argument("--source-id", required=True)
     parser.add_argument("--lease", type=json.loads, required=True)
+    parser.add_argument("--moving-servo", action="store_true")
     signal.signal(signal.SIGTERM, stopped)
     raise SystemExit(0 if run(parser.parse_args()) else 2)

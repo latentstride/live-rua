@@ -55,6 +55,33 @@ def gripper_exclusion(
     return mask
 
 
+def finger_depth_exclusion(depth: np.ndarray, cal: Calibration, telemetry: RobotTelemetry) -> np.ndarray:
+    """Mask sensed points on the wrist and fingers using the calibrated TCP frame."""
+    mask = np.zeros(depth.shape, dtype=bool)
+    axes = np.asarray(telemetry.tool_axes)
+    tcp = np.asarray(telemetry.tcp_xyz)
+    gap = (telemetry.finger_width_m or 0.) / 2
+    height, width = depth.shape
+    boxes = (
+        ((-0.032, gap + 0.009, 0.), (0.041, 0.012, 0.020)),
+        ((-0.032, -gap - 0.009, 0.), (0.041, 0.012, 0.020)),
+        ((-0.097, 0., 0.), (0.037, 0.058, 0.035)),
+    )
+    signs = np.array([[-1, -1, -1], [-1, -1, 1], [-1, 1, -1], [-1, 1, 1],
+                      [1, -1, -1], [1, -1, 1], [1, 1, -1], [1, 1, 1]])
+    for center, half_extent in boxes:
+        bounds, z = project(cal, tcp + (center + signs * half_extent) @ axes)
+        if np.any(z <= 0):
+            continue
+        x0, y0 = np.clip(np.floor(bounds.min(axis=0)), (0, 0), (width, height)).astype(int)
+        x1, y1 = np.clip(np.ceil(bounds.max(axis=0)) + 1, (0, 0), (width, height)).astype(int)
+        y, x = np.mgrid[y0:y1, x0:x1]
+        points = backproject(cal, np.stack((x, y), axis=-1), depth[y0:y1, x0:x1])
+        local = (points - tcp) @ axes.T
+        mask[y0:y1, x0:x1] |= (np.abs(local - center) <= half_extent).all(axis=-1)
+    return mask
+
+
 def robust_depth(values: np.ndarray, *, floor_m: float = 0.008) -> np.ndarray:
     """Flag positive finite depths within a median/MAD band."""
     valid = np.isfinite(values) & (values > 0)
